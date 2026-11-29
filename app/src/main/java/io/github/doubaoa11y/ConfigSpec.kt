@@ -393,6 +393,7 @@ object ConfigSpec {
         ACT_DELETE_NEXT_SENTENCE to "删除下一句",
         ACT_CLEAR_TEXT to "清空文本",
         ACT_UNDO to "撤销",
+        ACT_COPY to "复制",
         ACT_CUT to "剪切",
         ACT_PASTE to "粘贴",
         ACT_PREV_CLIPBOARD to "上一个剪贴板（双击上屏）",
@@ -600,7 +601,7 @@ object ConfigSpec {
             2 to "字数统计",
             3 to "编辑框内容",
         ), Group.GESTURE),
-        // 拖动时反复执行的间隔
+        // 拖动时反复执行的间隔（位移超过阈值且间隔达到此值才触发，手指停住不触发）
         IntItem("fsDragMs", "拖动重复间隔", 300, (1..8).map { it * 100 to "0.$it 秒" }, Group.GESTURE),
         // 语音库参数
         IntItem("ttsRate", "语速", 100, percentOptions, Group.VOICE),

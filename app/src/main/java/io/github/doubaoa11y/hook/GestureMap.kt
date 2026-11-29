@@ -163,9 +163,9 @@ object GestureMap {
         return false
     }
 
-    /** 执行了这些动作就算退出选择态（剪切/复制/删除/取消选择） */
+    /** 执行了这些动作就算退出选择态（剪切/删除/取消选择；复制由 EditActions.copy 确认成功后自行退出） */
     private val SELECTION_END_ACTIONS: Set<Int> = setOf(
-        ConfigSpec.ACT_CUT, ConfigSpec.ACT_COPY, ConfigSpec.ACT_DELETE_LEFT, ConfigSpec.ACT_DESELECT,
+        ConfigSpec.ACT_CUT, ConfigSpec.ACT_DELETE_LEFT, ConfigSpec.ACT_DESELECT,
     )
 
     /** 上屏当前候选：先试选中的那个，不行就按空格上屏 */

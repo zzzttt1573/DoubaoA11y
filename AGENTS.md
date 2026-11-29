@@ -27,6 +27,9 @@
 - 解释词库须支持完整 Unicode 汉字码点（基本区、扩展 A–I 区代理对、兼容汉字与“〇”），使用单字 String 作为键，避免 16 位 Char 截断。
 - 首页状态栏检测到模块不匹配时，告警文字须置顶在“当前版本”之前；集成模式（LOCAL_INTEGRATED）与本地/Root 模式须严格分流（前者只引导“一键注入新模块”，后者只引导“去强行停止豆包输入法”）。
 - 检查更新保持纯直连 GitHub（优先 Releases API，失败回退 GitHub Raw），不回退第三方 CDN 缓存，避免旧缓存误报“已是最新版本”。
+- Android 应用私有目录原子写文件严禁使用 `Files.createLink()`（SELinux 会拦截普通应用的 `link(2)` 系统调用导致首次写入报错），须采用临时文件 + `fd.sync()` + 校验后同目录 `renameTo`（兜底不覆盖 `Files.move`）。
+- 在普通后台线程（无 `Looper`）禁止直接调用 `Context.getSystemService(CLIPBOARD_SERVICE)` / `setPrimaryClip`；日志复制等后台任务写剪贴板必须切回主线程，且 `goAsync()` 广播异常时须回传错误文案，避免静默无响应。
+- 单字光标移动、按键回声、布局回调和 `ACTION_MOVE` 等热路径避免无上限 `getExtractedText()` 全文拷贝（优先局部窗口，读取前须通过 `InputPrivacy.mayRead()` 密码框门控并校验 `setSelection()` 返回值），避免在 `OnGlobalLayoutListener` / `ACTION_MOVE` 中执行同步 Binder IPC 或未缓存的全树遍历/键表重建。
 
 ## 验证与交付
 
@@ -37,3 +40,4 @@
 - PR 描述写清触发条件、行为变化、测试结果和剩余限制。
 - 提交或推送前确认贡献者已授权；只推送到贡献者自己的功能分支。不得擅自合并上游、移动标签、发布 Release 或强推上游 main。
 - 提交前检查 git diff 和暂存区，只包含本次任务的文件。
+- `ConfigSpec.MODULE_VERSION_CODE` / `MODULE_VERSION_NAME` 为 Kotlin `const val`（编译期内联），修改版本号或发布前必须执行全量编译（`clean assembleRelease`）而非增量编译，并校验产出的 APK DEX 中无旧版本号字符串残留。

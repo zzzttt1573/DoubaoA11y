@@ -2,100 +2,78 @@ package io.github.doubaoa11y.hook
 
 import android.content.Context
 import android.media.AudioAttributes
-import android.media.MediaPlayer
-import android.media.SoundPool
-import android.os.Handler
-import android.os.Looper
 import android.os.ParcelFileDescriptor
-import android.os.SystemClock
 import io.github.doubaoa11y.SettingsProvider
 import io.github.doubaoa11y.SoundEngine
+import io.github.doubaoa11y.SoundPlayer
 import io.github.doubaoa11y.ui.ZipBackup
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
 
 /**
  * 在豆包输入法进程内直接播放音效：
- * - 内置音效从宿主/模块 APK 的 assets/sfx 提取到豆包本地缓存并用 SoundPool 播放；
- * - 用户导入的自定义音效通过 SettingsProvider 同步缓存在豆包私有目录并用 MediaPlayer 播放；
- * - 关闭模块设置页后台后无需跨进程唤醒模块进程，音效依然正常发声。
+ * - 与设置进程共享 SoundPlayer 低延迟内核，内置音与 ≤ 512 KB 的自定义短音统一走 SoundPool；
+ * - 跨进程通过 soundManifest 增量比对摘要，只拉取已绑定且内容变化的自定义音，同目录临时文件 + fd.sync() + renameTo 原子发布；
+ * - 触摸热路径零主线程文件 I/O、零跨进程等待；改音量/显示名/无关配置零文件搬运。
  */
 object Sound {
     private const val BUILTIN_CACHE_DIR = "sfx_builtin_v1"
     private const val CUSTOM_CACHE_DIR = "sounds_cache"
+    private const val MANIFEST_PREFS = "doubaoa11y_sound_manifest"
 
     private var context: Context? = null
-    private val main = Handler(Looper.getMainLooper())
+    private val engine = SoundPlayer()
     private val worker = ThreadPoolExecutor(
         1, 1, 0L, TimeUnit.MILLISECONDS,
         ArrayBlockingQueue(8),
         ThreadPoolExecutor.DiscardOldestPolicy(),
     )
 
-    private var pool: SoundPool? = null
-    private var player: MediaPlayer? = null
-    private var usage = -1
-    private val ids = HashMap<String, Int>()
-    private val ready = HashSet<Int>()
-    private var stream = 0
-    private data class Pending(val id: Int, val volume: Float, val at: Long, val sequence: Long)
-    private var pending: Pending? = null
-    @Volatile private var sequence = 0L
-    private var last = 0L
-    private var lastEvent = ""
-
-    private val missingCustomSlots = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val missingCustomSlots = ConcurrentHashMap.newKeySet<String>()
+    private val syncedSigs = ConcurrentHashMap<String, String>()
+    @Volatile private var lastAudioSig: String? = null
+    @Volatile private var builtinsMaterialized = false
 
     fun init(c: Context) {
         val app = c.applicationContext ?: c
         context = app
+        loadSavedSigs(app)
+        lastAudioSig = computeAudioSig()
         worker.execute {
             try {
-                for (slot in SoundEngine.slots) materializeBuiltin(app, slot)
-                main.post { preloadBuiltins(app) }
-                syncCustomNow(app, force = false)
+                ensureBuiltinsMaterialized(app)
+                prewarmCurrent(app)
+                syncCustomNow(app)
             } catch (t: Throwable) {
                 L.hookError("Sound.init", t)
             }
         }
     }
 
-    private fun preloadBuiltins(c: Context) {
-        if (!Config.b("soundOn")) return
-        val wantUsage = if (Config.b("ttsA11yStream")) {
-            AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY
-        } else {
-            AudioAttributes.USAGE_MEDIA
-        }
-        try {
-            ensurePool(wantUsage)
-            val p = pool ?: return
-            for (slot in SoundEngine.slots) {
-                if (ids.containsKey(slot)) continue
-                val file = File(File(c.cacheDir, BUILTIN_CACHE_DIR), SoundEngine.assets[SoundEngine.slots.indexOf(slot)])
-                if (!file.isFile || file.length() <= 100L) continue
-                val loadedId = p.load(file.absolutePath, 1)
-                if (loadedId != 0) ids[slot] = loadedId
-            }
-        } catch (t: Throwable) {
-            L.hookError("Sound.preloadBuiltins", t)
-        }
-    }
-
     fun onConfigChanged() {
         val c = context ?: return
-        missingCustomSlots.clear()
         if (!A11yState.moduleOn || !Config.b("soundOn")) {
+            lastAudioSig = computeAudioSig()
             stop()
             return
         }
+        val sig = computeAudioSig()
+        if (sig == lastAudioSig) return
+        lastAudioSig = sig
+        missingCustomSlots.clear()
         worker.execute {
             try {
-                syncCustomNow(c, force = true)
+                ensureBuiltinsMaterialized(c)
+                prewarmCurrent(c)
+                syncCustomNow(c)
             } catch (t: Throwable) {
                 L.hookError("Sound.onConfigChanged", t)
             }
@@ -104,54 +82,69 @@ object Sound {
 
     fun syncCustomSounds() {
         val c = context ?: return
+        if (!A11yState.moduleOn || !Config.b("soundOn")) return
         worker.execute {
             try {
-                syncCustomNow(c, force = false)
+                syncCustomNow(c)
             } catch (t: Throwable) {
                 L.hookError("Sound.syncCustomSounds", t)
             }
         }
     }
 
-    @Synchronized fun play(event: String) {
+    fun play(event: String) {
         if (!A11yState.recording || !Config.b("soundOn")) return
         if (event !in SoundEngine.events) return
-        val now = SystemClock.uptimeMillis()
-        // “voice” 起录提示声优先：不被紧邻的按键/双击/手势声节流吞掉，也不被刚结束的手势尾音打断
-        if (event == "voice") {
-            if (lastEvent == "voice" && now - last < 35) return
-        } else {
-            if (lastEvent == "voice" && now - last < 120) return
-            if (now - last < 35) return
-        }
-        last = now
-        lastEvent = event
         val c = context ?: return
         val volume = Config.i("soundVolume").coerceIn(0, 100) / 100f
         if (volume <= 0f) return
-        val request = ++sequence
+        val seq = engine.accept(SoundEngine.priorityOf(event), preview = false)
+        if (seq < 0L) return
+
         val selected = selectedFor(c, event)
         val fallbackSlot = selected.removePrefix("builtin.").takeIf { it in SoundEngine.slots }
             ?: event.takeIf { it in SoundEngine.slots } ?: "key"
-        val wantUsage = if (Config.b("ttsA11yStream")) {
-            AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY
-        } else {
-            AudioAttributes.USAGE_MEDIA
-        }
+        val fallbackKey = "builtin.$fallbackSlot"
+        val fallbackFile = builtinFile(c, fallbackSlot)
+        val usage = wantUsage()
+        val guard = { A11yState.recording && Config.b("soundOn") }
 
         if (!selected.startsWith("builtin.") && ZipBackup.validSlot(selected)) {
             val cached = customFile(c, selected)
             if (cached.isFile && cached.length() > 0L) {
-                main.post { playCustomOrFallback(request, c, cached, fallbackSlot, wantUsage, volume) }
+                engine.playFile(
+                    seq = seq,
+                    key = selected,
+                    file = cached,
+                    wantUsage = usage,
+                    volume = volume,
+                    preview = false,
+                    fallbackKey = fallbackKey,
+                    fallbackFile = fallbackFile,
+                    guard = guard,
+                )
             } else {
-                worker.execute {
-                    if (request != sequence) return@execute
-                    val fetched = fetchCustom(c, selected)
-                    main.post {
-                        if (fetched != null && fetched.isFile && fetched.length() > 0L) {
-                            playCustomOrFallback(request, c, fetched, fallbackSlot, wantUsage, volume)
-                        } else {
-                            playBuiltin(request, c, fallbackSlot, wantUsage, volume)
+                // 本地尚无缓存：立刻播已热内置回退音（零延迟），同时后台静默拉取供下次使用
+                if (fallbackFile != null && fallbackFile.isFile) {
+                    engine.playFile(
+                        seq = seq,
+                        key = fallbackKey,
+                        file = fallbackFile,
+                        wantUsage = usage,
+                        volume = volume,
+                        preview = false,
+                        guard = guard,
+                    )
+                }
+                if (selected !in missingCustomSlots) {
+                    worker.execute {
+                        try {
+                            val fetched = fetchCustom(c, selected, expectedSig = null)
+                            if (fetched != null) {
+                                engine.invalidate(selected)
+                                engine.prewarmFiles(wantUsage(), listOf(selected to fetched))
+                            }
+                        } catch (_: Throwable) {
                         }
                     }
                 }
@@ -159,11 +152,42 @@ object Sound {
             return
         }
 
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            playBuiltin(request, c, fallbackSlot, wantUsage, volume)
-        } else {
-            main.post { playBuiltin(request, c, fallbackSlot, wantUsage, volume) }
+        if (fallbackFile != null && fallbackFile.isFile && fallbackFile.length() > 100L) {
+            engine.playFile(
+                seq = seq,
+                key = fallbackKey,
+                file = fallbackFile,
+                wantUsage = usage,
+                volume = volume,
+                preview = false,
+                guard = guard,
+            )
+        } else if (!builtinsMaterialized) {
+            worker.execute {
+                try {
+                    ensureBuiltinsMaterialized(c)
+                    prewarmCurrent(c)
+                } catch (_: Throwable) {
+                }
+            }
         }
+    }
+
+    fun stop() {
+        engine.stop()
+    }
+
+    private fun wantUsage(): Int = if (Config.b("ttsA11yStream")) {
+        AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY
+    } else {
+        AudioAttributes.USAGE_MEDIA
+    }
+
+    private fun computeAudioSig(): String {
+        val bindings = SoundEngine.keys.values.joinToString(",") { key ->
+            "${Config.s(key + "Id")}:${Config.i(key)}"
+        }
+        return "${Config.b("soundOn")}|${Config.b("ttsA11yStream")}|$bindings"
     }
 
     private fun selectedFor(c: Context, event: String): String {
@@ -178,129 +202,61 @@ object Sound {
         return if (customFile(c, old).isFile) old else "builtin.$old"
     }
 
-    private fun playCustomOrFallback(request: Long, c: Context, file: File, fallbackSlot: String, wantUsage: Int, volume: Float) {
-        if (request != sequence) return
-        if (!A11yState.recording || !Config.b("soundOn")) {
-            stopNow()
-            return
-        }
-        try {
-            stopNow()
-            val p = MediaPlayer()
-            player = p
-            p.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(wantUsage)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build(),
-            )
-            p.setVolume(volume, volume)
-            p.setDataSource(file.absolutePath)
-            p.setOnPreparedListener {
-                try {
-                    if (player === it && request == sequence) it.start() else if (player === it) stopNow()
-                } catch (_: Throwable) {
-                    if (player === p) stopNow()
-                }
+    private fun boundCustomIds(c: Context): Set<String> {
+        val needed = LinkedHashSet<String>()
+        for ((event, key) in SoundEngine.keys) {
+            val saved = Config.s(key + "Id")
+            if (saved.isNotEmpty()) {
+                if (!saved.startsWith("builtin.") && ZipBackup.validSlot(saved)) needed.add(saved)
+            } else {
+                val old = SoundEngine.slots.getOrNull(Config.i(key)) ?: event
+                needed.add(old)
             }
-            p.setOnCompletionListener { if (player === it) stopNow() }
-            p.setOnErrorListener { _, _, _ ->
-                if (player === p) {
-                    stopNow()
-                    playBuiltin(request, c, fallbackSlot, wantUsage, volume)
-                }
-                true
-            }
-            p.prepareAsync()
-            main.postDelayed({ if (player === p) stopNow() }, 5500)
-        } catch (_: Throwable) {
-            stopNow()
-            playBuiltin(request, c, fallbackSlot, wantUsage, volume)
         }
+        return needed
     }
 
-    private fun ensurePool(wantUsage: Int) {
-        if (pool != null && usage == wantUsage) return
-        pool?.release()
-        ids.clear()
-        ready.clear()
-        pending = null
-        usage = wantUsage
-        pool = SoundPool.Builder()
-            .setMaxStreams(1)
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(usage)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build(),
-            )
-            .build()
-            .also { current ->
-                current.setOnLoadCompleteListener { p, id, status ->
-                    main.post {
-                        if (pool === p && status == 0) {
-                            ready.add(id)
-                            pending?.takeIf { it.id == id && it.sequence == sequence }?.let { request ->
-                                pending = null
-                                if (SystemClock.uptimeMillis() - request.at < 600) {
-                                    stream = p.play(id, request.volume, request.volume, 1, 0, 1f)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+    private fun prewarmCurrent(c: Context) {
+        if (!Config.b("soundOn")) return
+        val usage = wantUsage()
+        val items = ArrayList<Pair<String, File>>()
+        for (slot in SoundEngine.slots) {
+            val f = builtinFile(c, slot)
+            if (f != null && f.isFile && f.length() > 100L) items.add("builtin.$slot" to f)
+        }
+        for (id in boundCustomIds(c)) {
+            val f = customFile(c, id)
+            if (f.isFile && f.length() in 1L..SoundPlayer.MAX_POOL_FILE_BYTES) items.add(id to f)
+        }
+        if (items.isNotEmpty()) engine.prewarmFiles(usage, items)
     }
 
-    private fun playBuiltin(request: Long, c: Context, slot: String, wantUsage: Int, volume: Float) {
-        if (request != sequence) return
-        if (!A11yState.recording || !Config.b("soundOn")) {
-            stopNow()
-            return
+    private fun builtinFile(c: Context, slot: String): File? {
+        val idx = SoundEngine.slots.indexOf(slot)
+        if (idx < 0) return null
+        return File(File(c.cacheDir, BUILTIN_CACHE_DIR), SoundEngine.assets[idx])
+    }
+
+    private fun ensureBuiltinsMaterialized(c: Context) {
+        var allReady = true
+        for (slot in SoundEngine.slots) {
+            if (materializeBuiltin(c, slot) == null) allReady = false
         }
-        try {
-            stopNow()
-            ensurePool(wantUsage)
-            val p = pool ?: return
-            val existingId = ids[slot]
-            if (existingId != null) {
-                if (existingId in ready) {
-                    stream = p.play(existingId, volume, volume, 1, 0, 1f)
-                } else {
-                    pending = Pending(existingId, volume, SystemClock.uptimeMillis(), request)
-                }
-                return
-            }
-            val file = materializeBuiltin(c, slot) ?: return
-            val loadedId = p.load(file.absolutePath, 1)
-            if (loadedId != 0) {
-                ids[slot] = loadedId
-                pending = Pending(loadedId, volume, SystemClock.uptimeMillis(), request)
-            }
-        } catch (t: Throwable) {
-            pending = null
-            L.hookError("Sound.playBuiltin", t)
-        }
+        builtinsMaterialized = allReady
     }
 
     private fun materializeBuiltin(c: Context, slot: String): File? {
         val idx = SoundEngine.slots.indexOf(slot)
         if (idx < 0) return null
         val assetName = SoundEngine.assets[idx]
-        val dir = File(c.cacheDir, BUILTIN_CACHE_DIR)
-        val out = File(dir, assetName)
+        val out = builtinFile(c, slot) ?: return null
         if (out.isFile && out.length() > 100L) return out
-        try {
-            dir.mkdirs()
-        } catch (_: Throwable) {
-        }
 
         // 1) 宿主合并后的 assets（LSPatch 本地/集成模式）
         try {
             c.assets.open("sfx/$assetName").use { input ->
-                out.outputStream().use { output -> input.copyTo(output) }
+                if (writeAtomic(out, minBytes = 101L) { output -> input.copyTo(output) }) return out
             }
-            if (out.length() > 100L) return out
         } catch (_: Throwable) {
         }
 
@@ -308,9 +264,8 @@ object Sound {
         try {
             val moduleCtx = c.createPackageContext("io.github.doubaoa11y", 0)
             moduleCtx.assets.open("sfx/$assetName").use { input ->
-                out.outputStream().use { output -> input.copyTo(output) }
+                if (writeAtomic(out, minBytes = 101L) { output -> input.copyTo(output) }) return out
             }
-            if (out.length() > 100L) return out
         } catch (_: Throwable) {
         }
 
@@ -320,16 +275,11 @@ object Sound {
                 ZipFile(apk).use { z ->
                     val entry = z.getEntry("assets/sfx/$assetName") ?: return@use
                     z.getInputStream(entry).use { input ->
-                        out.outputStream().use { output -> input.copyTo(output) }
+                        if (writeAtomic(out, minBytes = 101L) { output -> input.copyTo(output) }) return out
                     }
                 }
-                if (out.length() > 100L) return out
             } catch (_: Throwable) {
             }
-        }
-        try {
-            out.delete()
-        } catch (_: Throwable) {
         }
         return null
     }
@@ -376,51 +326,93 @@ object Sound {
 
     private fun customFile(c: Context, id: String): File = File(c.filesDir, "$CUSTOM_CACHE_DIR/$id.audio")
 
-    private fun syncCustomNow(c: Context, force: Boolean) {
-        val needed = LinkedHashSet<String>()
-        for (key in SoundEngine.keys.values) {
-            val id = Config.s(key + "Id")
-            if (id.isNotEmpty() && !id.startsWith("builtin.") && ZipBackup.validSlot(id)) {
-                needed.add(id)
+    private fun loadSavedSigs(c: Context) {
+        try {
+            val p = c.getSharedPreferences(MANIFEST_PREFS, Context.MODE_PRIVATE)
+            for ((k, v) in p.all) {
+                if (v is String) syncedSigs[k] = v
             }
-        }
-        for (slot in SoundEngine.slots) {
-            needed.add(slot)
-        }
-        for (id in needed) {
-            if (!force && id in missingCustomSlots) continue
-            val target = customFile(c, id)
-            if (force || !target.isFile || target.length() <= 0L) {
-                fetchCustom(c, id)
-            }
+        } catch (_: Throwable) {
         }
     }
 
-    private fun fetchCustom(c: Context, id: String): File? {
+    private fun saveSig(c: Context, id: String, sig: String?) {
+        try {
+            val p = c.getSharedPreferences(MANIFEST_PREFS, Context.MODE_PRIVATE)
+            if (sig == null) {
+                syncedSigs.remove(id)
+                p.edit().remove(id).apply()
+            } else {
+                syncedSigs[id] = sig
+                p.edit().putString(id, sig).apply()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun syncCustomNow(c: Context) {
+        val needed = boundCustomIds(c)
+        if (needed.isEmpty()) return
+        val manifest = try {
+            c.contentResolver.call(SettingsProvider.URI, "soundManifest", null, null)
+        } catch (_: Throwable) {
+            null
+        }
+        val prewarmBatch = ArrayList<Pair<String, File>>()
+        for (id in needed) {
+            val target = customFile(c, id)
+            val remoteSig = manifest?.getString(id)
+            if (manifest != null) {
+                if (remoteSig == null) {
+                    missingCustomSlots.add(id)
+                    continue
+                }
+                missingCustomSlots.remove(id)
+                if (target.isFile && target.length() > 0L && syncedSigs[id] == remoteSig) {
+                    continue
+                }
+                val fetched = fetchCustom(c, id, remoteSig)
+                if (fetched != null) {
+                    engine.invalidate(id)
+                    if (fetched.length() <= SoundPlayer.MAX_POOL_FILE_BYTES) prewarmBatch.add(id to fetched)
+                }
+            } else {
+                // Provider 暂不可用或旧版无 soundManifest：继续保留已有本地缓存，仅缺失时尝试拉取
+                if (id in missingCustomSlots || (target.isFile && target.length() > 0L)) continue
+                val fetched = fetchCustom(c, id, expectedSig = null)
+                if (fetched != null) {
+                    engine.invalidate(id)
+                    if (fetched.length() <= SoundPlayer.MAX_POOL_FILE_BYTES) prewarmBatch.add(id to fetched)
+                }
+            }
+        }
+        if (prewarmBatch.isNotEmpty() && Config.b("soundOn")) {
+            engine.prewarmFiles(wantUsage(), prewarmBatch)
+        }
+    }
+
+    private fun fetchCustom(c: Context, id: String, expectedSig: String?): File? {
         if (!ZipBackup.validSlot(id)) return null
         return try {
             val b = c.contentResolver.call(SettingsProvider.URI, "openSound", id, null) ?: return null
             @Suppress("DEPRECATION")
             val pfd = b.getParcelable<ParcelFileDescriptor>("fd")
             if (pfd == null) {
-                // Provider 正常响应但确无此自定义文件：记为负缓存，配置变化时自动清空
                 missingCustomSlots.add(id)
                 return null
             }
             missingCustomSlots.remove(id)
+            val sig = b.getString("sig") ?: expectedSig
             val target = customFile(c, id)
-            target.parentFile?.mkdirs()
-            val temp = File(target.parentFile, "$id.tmp")
-            pfd.use { d ->
+            val ok = pfd.use { d ->
                 FileInputStream(d.fileDescriptor).use { input ->
-                    temp.outputStream().use { output -> input.copyTo(output) }
+                    writeAtomic(target, minBytes = 1L) { output -> input.copyTo(output) }
                 }
             }
-            if (temp.length() > 0L) {
-                if (target.exists()) target.delete()
-                if (temp.renameTo(target)) target else null
+            if (ok) {
+                if (sig != null) saveSig(c, id, sig)
+                target
             } else {
-                temp.delete()
                 null
             }
         } catch (_: Throwable) {
@@ -428,23 +420,30 @@ object Sound {
         }
     }
 
-    private fun stopNow() {
-        pending = null
-        try {
-            player?.release()
+    /** 同目录临时文件 + fd.sync() + 校验 + renameTo 原子发布（兼容 SELinux，失败保留旧副本） */
+    private fun writeAtomic(target: File, minBytes: Long, writer: (FileOutputStream) -> Unit): Boolean {
+        val dir = target.parentFile ?: return false
+        if (!dir.exists()) dir.mkdirs()
+        val temp = File(dir, ".${target.name}.${System.nanoTime()}.tmp")
+        return try {
+            FileOutputStream(temp).use { out ->
+                writer(out)
+                out.flush()
+                runCatching { out.fd.sync() }
+            }
+            if (temp.length() < minBytes) {
+                temp.delete()
+                return false
+            }
+            if (temp.renameTo(target)) {
+                true
+            } else {
+                Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                true
+            }
         } catch (_: Throwable) {
+            runCatching { temp.delete() }
+            false
         }
-        player = null
-        try {
-            if (stream != 0) pool?.stop(stream)
-        } catch (_: Throwable) {
-        }
-        stream = 0
-    }
-
-    @Synchronized fun stop() {
-        sequence++
-        // play 与 stop 串行入队；后来的播放会在本次清理之后执行。
-        if (Looper.myLooper() == Looper.getMainLooper()) stopNow() else main.post { stopNow() }
     }
 }

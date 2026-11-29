@@ -1964,17 +1964,46 @@ object EditActions {
         }
     }
 
-    fun copy() {
-        val ic = ic() ?: return
-        val selected = if (InputPrivacy.mayRead()) {
-            try { ic.getSelectedText(0)?.toString() } catch (_: Throwable) { null }
-                ?: snapshot(ic)?.let {
+    @Volatile
+    private var ownFeedback = false
+
+    /** 上一次编辑动作是否已自行处理音效/播报或延后核验（避免外层提前响成功音） */
+    fun consumeOwnFeedback(): Boolean {
+        val v = ownFeedback
+        ownFeedback = false
+        return v
+    }
+
+    fun copy(): Boolean {
+        val ic = ic() ?: return false
+        val canRead = InputPrivacy.mayRead()
+        var direct: String? = null
+        var snapHasSelection: Boolean? = null
+        val selected = if (canRead) {
+            direct = try { ic.getSelectedText(0)?.toString() } catch (_: Throwable) { null }
+            if (!direct.isNullOrEmpty()) {
+                direct
+            } else {
+                val s = snapshot(ic)
+                snapHasSelection = s?.hasSelection
+                s?.let {
                     if (!it.hasSelection) "" else it.text.substring(
                         it.indexOf(minOf(it.start, it.end)).coerceIn(0, it.text.length),
                         it.indexOf(maxOf(it.start, it.end)).coerceIn(0, it.text.length),
                     )
                 }.orEmpty()
+            }
         } else ""
+        val confirmedEmpty = canRead && selected.isEmpty() &&
+            ((direct != null && snapHasSelection != true) || snapHasSelection == false)
+        if (confirmedEmpty) {
+            ownFeedback = true
+            Sound.play("boundary")
+            Speaker.unmute()
+            Speaker.speak("没有选中的文字")
+            return true
+        }
+        val beforeClip = if (canRead) clipboardText() else null
         val ok = try {
             ic.performContextMenuAction(android.R.id.copy)
         } catch (t: Throwable) {
@@ -1984,24 +2013,42 @@ object EditActions {
         speechGate.markSkipNext(SystemClock.uptimeMillis())
         if (ok) {
             finishSelection()
-            val label = plainLabel(selected)
-            Speaker.speak(GestureSpeechFormat.copied(label, selected.length))
-            return
+            if (EditOptions.isSelecting) EditOptions.selectionEnded()
+            if (canRead && selected.isNotEmpty()) {
+                val label = plainLabel(selected)
+                Speaker.speak(GestureSpeechFormat.copied(label, selected.length))
+            } else {
+                Speaker.speak("已复制")
+            }
+            return true
         }
+        ownFeedback = true
         main.postDelayed({
             // 有的编辑框 performContextMenuAction 返回 false 但已经复制好了，延时检查剪贴板兜底
-            val clip = clipboardText()
-            val copied = selected.isNotEmpty() && clip != null && (clip == selected || clip.contains(selected.take(40)))
-            if (copied) finishSelection()
-            val label = plainLabel(selected)
-            Speaker.speak(
-                when {
-                    copied -> GestureSpeechFormat.copied(label, selected.length)
-                    selected.isEmpty() -> "没有选中的文字"
-                    else -> "当前编辑框不支持复制"
-                }
-            )
+            val clip = if (canRead) clipboardText() else null
+            val clipChanged = clip != null && clip != beforeClip
+            val copied = selected.isNotEmpty() && clip != null &&
+                (clipChanged || clip == selected) &&
+                (clip == selected || clip.contains(selected.take(40)))
+            if (copied) {
+                finishSelection()
+                if (EditOptions.isSelecting) EditOptions.selectionEnded()
+                Sound.play("gesture")
+                val label = plainLabel(selected)
+                Speaker.speak(GestureSpeechFormat.copied(label, selected.length))
+            } else {
+                Sound.play("boundary")
+                Speaker.unmute()
+                Speaker.speak(
+                    when {
+                        canRead && selected.isEmpty() -> "没有选中的文字"
+                        !canRead -> "无法复制受保护内容"
+                        else -> "当前编辑框不支持复制"
+                    }
+                )
+            }
         }, 100)
+        return true
     }
 
     fun cut() {
@@ -2157,6 +2204,7 @@ object EditActions {
 
     /** 执行编辑类动作；失败返回 false */
     fun run(action: Int): Boolean {
+        ownFeedback = false
         when (action) {
             ConfigSpec.ACT_PREV_CHAR -> prevChar()
             ConfigSpec.ACT_NEXT_CHAR -> nextChar()
@@ -2186,7 +2234,7 @@ object EditActions {
             ConfigSpec.ACT_CHAR_COUNT -> charCount()
             ConfigSpec.ACT_HINT -> hint()
             ConfigSpec.ACT_SELECT_ALL -> selectAll()
-            ConfigSpec.ACT_COPY -> copy()
+            ConfigSpec.ACT_COPY -> return copy()
             ConfigSpec.ACT_PASTE -> paste()
             ConfigSpec.ACT_CUT -> cut()
             else -> return false

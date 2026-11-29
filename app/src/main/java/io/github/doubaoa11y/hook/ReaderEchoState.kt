@@ -309,6 +309,4 @@ object TwoFingerTapPolicy {
 
     fun shouldDeferSlideForDrag(dragEnabled: Boolean, dragAction: Int): Boolean =
         dragEnabled && dragAction != 0
-
-    fun dragEnterDelayMs(dragRepeatMs: Int): Long = dragRepeatMs.coerceIn(180, 320).toLong()
 }

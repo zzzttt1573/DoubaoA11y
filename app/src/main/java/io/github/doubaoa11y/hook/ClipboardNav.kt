@@ -247,10 +247,7 @@ object ClipboardNav {
     fun pastePending(): Boolean {
         val text = synchronized(lock) {
             if (!pendingActive || cursor !in items.indices) return false
-            val t = items[cursor]
-            pendingActive = false
-            cursor = -1
-            t
+            items[cursor]
         }
         val ic = try {
             ViewA11yHooks.service?.currentInputConnection
@@ -273,6 +270,10 @@ object ClipboardNav {
             Speaker.unmute()
             Speaker.speak("当前编辑框不支持粘贴")
             return false
+        }
+        synchronized(lock) {
+            pendingActive = false
+            cursor = -1
         }
         val label = formatPasteLabel(text)
         Speaker.unmute()

@@ -72,12 +72,18 @@ class SettingsProvider : ContentProvider() {
             }
             "stop" -> Bundle().apply { SpeechEngine.stop() }
             "sound" -> Bundle().apply { putBoolean("accepted", SoundEngine.play(ctx, extras?.getString("event").orEmpty())) }
+            "soundManifest" -> Bundle().apply {
+                for (f in SoundEngine.imports(ctx)) {
+                    putString(f.nameWithoutExtension, "${f.length()}:${f.lastModified()}")
+                }
+            }
             "openSound" -> Bundle().apply {
                 val id = arg.orEmpty()
                 if (io.github.doubaoa11y.ui.ZipBackup.validSlot(id)) {
                     val f = SoundEngine.file(ctx, id)
                     if (f.isFile) {
                         putParcelable("fd", android.os.ParcelFileDescriptor.open(f, android.os.ParcelFileDescriptor.MODE_READ_ONLY))
+                        putString("sig", "${f.length()}:${f.lastModified()}")
                     }
                 }
             }

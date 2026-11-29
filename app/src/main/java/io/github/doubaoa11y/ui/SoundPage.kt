@@ -3,7 +3,6 @@ package io.github.doubaoa11y.ui
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
-import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -37,21 +36,50 @@ object SoundPage {
         SoundEngine.imports(a).map { it.nameWithoutExtension }
 
     fun fill(a: SettingsActivity, root: LinearLayout) {
+        SoundEngine.prewarm(a)
         a.addKeys(root, "soundOn", "soundVolume")
         root.addView(a.switchOf(ConfigSpec.items.first { it.key == "ttsA11yStream" }))
+        val streamDesc = if (a.prefs.getBoolean("ttsA11yStream", false)) {
+            "当前音效通道：无障碍音量（与内置语音共用）"
+        } else {
+            "当前音效通道：媒体音量"
+        }
+        root.addView(a.note(streamDesc))
         root.addView(a.heading("每种操作使用的声音"))
         for ((event, key) in SoundEngine.keys) {
             val title = ConfigSpec.intItems.first { it.key == key }.label
             val selected = SoundEngine.selection(a, event)
             root.addView(a.button("$title：${SoundEngine.label(a, selected)}") {
                 val ids = sounds(a)
-                AlertDialog.Builder(a).setTitle(title).setSingleChoiceItems(
-                    ids.map { SoundEngine.label(a, it) }.toTypedArray(), ids.indexOf(selected)) { dialog, index ->
-                    a.prefs.edit().putString(key + "Id", ids[index]).apply()
-                    dialog.dismiss()
-                    a.send(null)
-                    a.rebuild()
-                }.setNegativeButton("取消", null).show()
+                var chosenIndex = ids.indexOf(selected).coerceAtLeast(0)
+                val d = AlertDialog.Builder(a)
+                    .setTitle(title)
+                    .setSingleChoiceItems(
+                        ids.map { SoundEngine.label(a, it) }.toTypedArray(),
+                        chosenIndex,
+                    ) { _, index ->
+                        chosenIndex = index
+                    }
+                    .setNeutralButton("试听", null)
+                    .setNegativeButton("恢复默认") { _, _ ->
+                        a.prefs.edit().putString(key + "Id", "builtin.$event").apply()
+                        a.send(null)
+                        a.rebuild()
+                    }
+                    .setPositiveButton("应用") { _, _ ->
+                        a.prefs.edit().putString(key + "Id", ids[chosenIndex]).apply()
+                        a.send(null)
+                        a.rebuild()
+                    }
+                    .create()
+                d.show()
+                d.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
+                    if (SoundEngine.volumePercent(a) == 0) {
+                        a.toast("当前音效音量为 0%，请先调大音效音量")
+                    } else {
+                        SoundEngine.play(a, ids[chosenIndex], preview = true, rawSlot = true)
+                    }
+                }
             })
         }
         root.addView(a.heading("音效管理"))
@@ -85,7 +113,13 @@ object SoundPage {
         a.addList(
             root,
             ids.map { SoundEngine.label(a, it) },
-            onClick = { index -> SoundEngine.play(a, ids[index], true, true) },
+            onClick = { index ->
+                if (SoundEngine.volumePercent(a) == 0) {
+                    a.toast("当前音效音量为 0%，请先调大音效音量")
+                } else {
+                    SoundEngine.play(a, ids[index], true, true)
+                }
+            },
             onLongClick = { index ->
                 val id = ids[index]
                 if (id.startsWith("builtin.")) {
@@ -190,7 +224,9 @@ object SoundPage {
         d.show()
         // 点击“试听”不关闭弹窗，方便试听后直接点导入
         d.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
-            SoundEngine.previewFile(a, item.file)
+            if (!SoundEngine.previewFile(a, item.file) && SoundEngine.volumePercent(a) == 0) {
+                a.toast("当前音效音量为 0%，请先调大音效音量")
+            }
         }
     }
 
@@ -204,24 +240,10 @@ object SoundPage {
             .sortedByDescending { it.lastModified() }
         val out = ArrayList<SoundCandidate>()
         for (f in files) {
-            val dur = readValidAudioDuration(f)
+            val dur = runCatching { ZipBackup.readValidatedDurationMs(f) }.getOrNull()
             if (dur != null) out.add(SoundCandidate(f, dur))
         }
         return out
-    }
-
-    private fun readValidAudioDuration(file: File): Long? {
-        val meta = MediaMetadataRetriever()
-        return try {
-            meta.setDataSource(file.absolutePath)
-            if (meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) != "yes") return null
-            val duration = meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            if (duration in 1L..5000L) duration else null
-        } catch (_: Throwable) {
-            null
-        } finally {
-            runCatching { meta.release() }
-        }
     }
 
     private fun exportToStorage(a: SettingsActivity, id: String) {
@@ -231,7 +253,7 @@ object SoundPage {
                 val ext = if (id.startsWith("builtin.")) {
                     SoundEngine.assets[SoundEngine.slots.indexOf(id.removePrefix("builtin."))].substringAfterLast('.')
                 } else {
-                    label.substringAfterLast('.', "").takeIf { it.lowercase() in audioExts } ?: "ogg"
+                    ZipBackup.detectAudioExt(SoundEngine.file(a, id))
                 }
                 val base = if (label.endsWith(".$ext", ignoreCase = true)) label.dropLast(ext.length + 1) else label
                 val target = AppStorage.uniqueFile(AppStorage.soundsDir(), base, ext)
@@ -303,6 +325,7 @@ object SoundPage {
         synchronized(BackupResourceTransaction.lock) {
             val used = SoundEngine.keys.filterKeys { SoundEngine.selection(a, it) == id }
             SoundEngine.stop()
+            SoundEngine.invalidate(id)
             if (!SoundEngine.file(a, id).delete()) { a.toast("删除失败"); return }
             val edit = a.prefs.edit()
             for ((event, key) in used) edit.putString(key + "Id", "builtin.$event")

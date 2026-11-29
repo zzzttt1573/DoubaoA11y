@@ -119,15 +119,63 @@ object ZipBackup {
             return Contents(settings!!, legacy!!, sounds, dir, nativeZip)
         } catch (t: Throwable) { dir.deleteRecursively(); throw t }
     }
-    fun validateAudio(file: File) {
-        require(file.isFile && file.length() in 1..MAX_AUDIO.toLong()) { "音频为空或超过 5 MB" }
+    /** 根据文件头魔数识别音频真实扩展名（与显示名称解耦，避免改名后导出错套后缀） */
+    fun detectAudioExt(file: File): String {
+        val head = ByteArray(16)
+        val n = try {
+            file.inputStream().use { it.read(head) }
+        } catch (_: Throwable) {
+            return "ogg"
+        }
+        if (n >= 4) {
+            if (head[0] == 'O'.code.toByte() && head[1] == 'g'.code.toByte() &&
+                head[2] == 'g'.code.toByte() && head[3] == 'S'.code.toByte()
+            ) return "ogg"
+            if (head[0] == 'f'.code.toByte() && head[1] == 'L'.code.toByte() &&
+                head[2] == 'a'.code.toByte() && head[3] == 'C'.code.toByte()
+            ) return "flac"
+            if (n >= 12 &&
+                head[0] == 'R'.code.toByte() && head[1] == 'I'.code.toByte() &&
+                head[2] == 'F'.code.toByte() && head[3] == 'F'.code.toByte() &&
+                head[8] == 'W'.code.toByte() && head[9] == 'A'.code.toByte() &&
+                head[10] == 'V'.code.toByte() && head[11] == 'E'.code.toByte()
+            ) return "wav"
+            if (n >= 8 &&
+                head[4] == 'f'.code.toByte() && head[5] == 't'.code.toByte() &&
+                head[6] == 'y'.code.toByte() && head[7] == 'p'.code.toByte()
+            ) return "m4a"
+            if (head[0] == 'I'.code.toByte() && head[1] == 'D'.code.toByte() && head[2] == '3'.code.toByte()) return "mp3"
+            if ((head[0].toInt() and 0xFF) == 0xFF && (head[1].toInt() and 0xE0) == 0xE0) return "mp3"
+            if (n >= 5 &&
+                head[0] == '#'.code.toByte() && head[1] == '!'.code.toByte() &&
+                head[2] == 'A'.code.toByte() && head[3] == 'M'.code.toByte() && head[4] == 'R'.code.toByte()
+            ) return "amr"
+        }
+        return "ogg"
+    }
+
+    /** 统一音频校验（目录扫描、文件选择、备份恢复共用）：返回有效时长（毫秒），不合法抛出明确原因 */
+    fun readValidatedDurationMs(file: File): Long {
+        require(file.isFile && file.length() > 0L) { "音频文件为空" }
+        require(file.length() <= MAX_AUDIO.toLong()) { "音频超过 5 MB 限制" }
         val meta = MediaMetadataRetriever()
         try {
-            meta.setDataSource(file.absolutePath)
+            try {
+                meta.setDataSource(file.absolutePath)
+            } catch (_: Throwable) {
+                throw IllegalArgumentException("音频解码失败或格式不受支持")
+            }
             require(meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes") { "文件不含有效音轨" }
             val duration = meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            require(duration in 1..5000) { "音频时长必须在 0 到 5 秒之间" }
-        } finally { meta.release() }
+            require(duration in 1L..5000L) { "音频时长必须在 0 到 5 秒之间" }
+            return duration
+        } finally {
+            runCatching { meta.release() }
+        }
+    }
+
+    fun validateAudio(file: File) {
+        readValidatedDurationMs(file)
     }
     fun write(output: OutputStream, settings: ByteArray, sounds: File, nativeZip: File? = null) {
         require(settings.size <= BackupFormat.MAX_BYTES) { "设置超过 1 MB" }
