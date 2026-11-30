@@ -249,7 +249,7 @@ object ViewA11yHooks {
         return Names.viewIds[entry]
     }
 
-    /** 讯飞式朗读一个 Java 控件：中文名、描述、文字，或者里面的文字；单字候选加解释 */
+    /** 朗读一个 Java 控件：中文名、描述、文字，或者里面的文字；单字候选加解释 */
     fun spokenName(v: View): String? {
         nameFor(v, null)?.let { return it }
         v.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let { return it }

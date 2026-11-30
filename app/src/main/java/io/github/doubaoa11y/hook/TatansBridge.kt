@@ -36,9 +36,8 @@ import io.github.doubaoa11y.ConfigSpec
  * 解说（com.nirenr.talkman）也支持同样的效果，但接口不同：它对外开放了一个广播，
  * 输入法显示时发 ACTION_INPUTMETHOD_SHOW 带上键盘区域，解说就把这块设为触摸浏览穿透。
  * 收起时不发 ACTION_INPUTMETHOD_HIDE：那样解说会把记着的区域清成“没有”，之后改用它自己的默认穿透区域，
- * 收起键盘后屏幕上按住就成了长按。像天坦输入法那样，收起时也发 SHOW，只是给一个空区域（左边 -1，其余 0），
- * 解说记着这个空区域，每次触摸结束重新设一遍，就不会穿透了。解说接天坦输入法用的是另一套（解说主动绑定 com.tatans.inputmethod），
- * 只认天坦输入法的包名，豆包用不了，所以这里走广播。
+ * 收起键盘后屏幕上按住就成了长按。收起时也发 SHOW，只是给一个空区域（左边 -1，其余 0），
+ * 解说记着这个空区域，每次触摸结束重新设一遍，就不会穿透了。
  */
 object TatansBridge {
     private const val PKG = "com.android.tback"

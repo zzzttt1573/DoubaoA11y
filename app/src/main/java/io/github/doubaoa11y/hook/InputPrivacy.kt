@@ -15,7 +15,7 @@ object InputPrivacy {
         return isPassword(info.inputType)
     }
     /**
-     * 对标天坦输入法：视障用户在密码框同样需要光标移动读字、字符统计、回声与编辑操作，
+     * 视障用户在密码框同样需要光标移动读字、字符统计、回声与编辑操作，
      * 因此不再按 password InputType 拦截 InputConnection 读取；
      * 宿主安全控件本身拒绝返回文本时由调用方兜底播报，日志通道仍须避免输出密码明文。
      */

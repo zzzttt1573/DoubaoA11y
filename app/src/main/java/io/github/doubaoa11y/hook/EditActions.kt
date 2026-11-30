@@ -218,8 +218,8 @@ object EditActions {
 
     /**
      * 键盘上直接按了删除键（豆包原生的 deleteBackward / deleteSurroundingText，不是走我们的手势）。
-     * 选择态下删掉选中文本后，编辑框就没有选中了，这时要自动退出选择态（天坦也是这么做的：
-     * 文本一变就 setSelectingMode(false)）。这里延迟一下，等删除真正生效、选区更新后再判断。
+     * 选择态下删掉选中文本后，编辑框就没有选中了，这时要自动退出选择态。
+     * 这里延迟一下，等删除真正生效、选区更新后再判断。
      */
     fun onExternalDelete() {
         if (!selecting) return
@@ -308,8 +308,8 @@ object EditActions {
      *
      * 以前这里是“收起前记住、展开时恢复”，本意是好的，实际用起来是坑：
      * 用户点过全选/选择文本后收起键盘，再展开想用左右滑移动光标，模块仍处在选择态，
-     * 左右滑全被当成扩选，光标动不了（用户反馈）。天坦输入法也是键盘一收就结束选择模式，
-     * 这里照做——想接着选，展开后重新执行“选择文本”就行，成本很低。
+     * 左右滑全被当成扩选，光标动不了（用户反馈）。因此键盘一收就结束选择模式，
+     * 想接着选，展开后重新执行“选择文本”就行，成本很低。
      */
     fun onWindowHidden() {
         selectionGeneration++
@@ -341,15 +341,15 @@ object EditActions {
         }
     }
 
-    // ---------------- 天坦式光标移动 ----------------
+    // ---------------- 按粒度光标移动 ----------------
     //
-    // 移动光标完全照搬天坦输入法的 GranularityIterator 思路：不用方向键（方向键会被豆包编辑框
+    // 移动光标不发送方向键（方向键会被豆包编辑框
     // 解释成“跳到行首/行尾”，还会把 InputConnection 焦点搞丢，导致“光标离开输入法”“文字无法上屏”），
     // 而是用 BreakIterator 在文本里自己算出下一个/上一个字符（或句子、段落）的边界，再用
     // setSelection 直接把光标移过去，最后读越过的那段字。这样操作的是 InputConnection 的选区，
     // 与读屏、豆包原生编辑面板各走各的，天然不冲突、不错位。
 
-    /** 默认的“句子结束”标点，和天坦输入法 SENTENCE_SYMBOL_DEFAULT 一致（按配置原串缓存，避免逐字扫描反复建集合） */
+    /** 默认的“句子结束”标点（按配置原串缓存，避免逐字扫描反复建集合） */
     @Volatile
     private var cachedSentenceRaw: String? = null
     @Volatile
@@ -446,7 +446,7 @@ object EditActions {
     fun nextChar() = step(1)
 
     /**
-     * 单指左右滑移动光标：照搬天坦输入法的做法——用 BreakIterator 在文本里算出下一个/上一个
+     * 单指左右滑移动光标：用 BreakIterator 在文本里算出下一个/上一个
      * 字符的边界，再用 setSelection 把光标移过去，读越过的那段字。
      *
      * 不用方向键的原因：方向键发出去后由豆包编辑框自己解释，个别编辑框把 DPAD_LEFT/RIGHT
@@ -1170,7 +1170,7 @@ object EditActions {
      * 在文本里按单位找下一个边界：成功返回新位置（相对文本开头），到头返回 -1。
      *
      * 字用 BreakIterator（不拆 emoji / 代理对），句用用户配置的句号标点，段用换行——
-     * 和天坦输入法的 GranularityIterator 一套思路，光标移动和扩选共用同一个边界函数，
+     * 光标移动和扩选共用同一个边界函数，
      * 所以“按句移动”和“按句扩选”走的边界完全一致，不会一处能走一处走不动（Bug3）。
      */
     private fun boundaryOf(unit: Unit, text: String, pos: Int, dir: Int): Int {
@@ -1875,7 +1875,7 @@ object EditActions {
         }
     }
 
-    /** 清空文本：优先采用天坦同款 deleteSurroundingText(MAX_VALUE) 直清，残留时再走全选+延后删除兜底 */
+    /** 清空文本：优先采用 deleteSurroundingText(MAX_VALUE) 直清，残留时再走全选+延后删除兜底 */
     fun clearText() {
         val ic = ic() ?: return
         clearSelectionState("清空文本")

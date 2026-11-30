@@ -164,7 +164,7 @@ object ConfigSpec {
         Item("debugSpeak", "调试朗读（只在关掉接管键盘时用）", false, Group.DEBUG),
         // 不在设置页显示，固定开
         Item("virtualKeys", "接管键盘", true, Group.FIXED),
-        Item("keepFocus", "讯飞式操作", true, Group.FIXED),
+        Item("keepFocus", "抬手输入模式", true, Group.FIXED),
         Item("directTouch", "触摸浏览关闭时仍用读屏操作", true, Group.FIXED),
         Item("liftToType", "删除键、空格键停留功能", true, Group.FIXED),
         Item("speakCandidate", "朗读第一个候选", true, Group.FIXED),

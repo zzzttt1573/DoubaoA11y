@@ -5,7 +5,7 @@ import io.github.doubaoa11y.ConfigSpec
 /**
  * 全屏手势的映射表：手势槽位 -> 动作，以及动作的执行分发。
  *
- * 槽位和天坦输入法一样：单指、双指各有单击、双击、上下左右滑动，另有八个拖动手势。
+ * 槽位包括：单指、双指各有单击、双击、上下左右滑动，另有八个拖动手势。
  * 方向和手指数量决定槽位，槽位里配的动作由用户自己改。
  */
 object GestureMap {
@@ -134,7 +134,7 @@ object GestureMap {
     fun run(action: Int): Boolean {
         if (action == ConfigSpec.ACT_NONE) return false
         if (action != ConfigSpec.ACT_SMART_ORGANIZE) KeyboardOps.cancelOrganizeWatch()
-        // 天坦输入法那套编辑选项轮盘：上下滑切换，双击执行
+        // 编辑选项轮盘：上下滑切换，双击执行
         if (action == ConfigSpec.ACT_PREV_OPTION) return EditOptions.prev()
         if (action == ConfigSpec.ACT_NEXT_OPTION) return EditOptions.next()
         if (action == ConfigSpec.ACT_RUN_OPTION) return EditOptions.run()
@@ -145,7 +145,7 @@ object GestureMap {
         if (action == ConfigSpec.ACT_DEFAULT) return EditActions.toggleEnd()
         // “暂时关闭全屏模式”：不收起键盘，切回半屏，下次展开自动恢复全屏
         if (action == ConfigSpec.ACT_TOGGLE_FULLSCREEN) return FullscreenMode.suspendTemporarily()
-        // “上一个/下一个字符或候选词”和天坦的动作名一个意思：有候选就切候选，没候选才移光标。
+        // “上一个/下一个字符或候选词”：有候选就切候选，没候选才移光标。
         // 选择模式下不能切候选，要留给左右扩选；英文键盘下也不切候选，直接移动光标
         if (!EditActions.isSelecting && !Candidates.isEnglishBoard()) {
             if (action == ConfigSpec.ACT_PREV_CHAR && Candidates.prev()) return true

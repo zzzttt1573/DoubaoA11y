@@ -58,7 +58,7 @@ object VirtualKeys {
         (A11yState.active || A11yState.directTouch || fullscreenExplore || readerPauseTouch) &&
             Config.b("virtualKeys")
 
-    /** 讯飞式的“摸、抬手”处理：触摸浏览开着时由设置决定，关着（直接触摸）时总是；全屏时总是 */
+    /** 焦点保留模式的“摸、抬手”处理：触摸浏览开着时由设置决定，关着（直接触摸）时总是；全屏时总是 */
     private val explorer: Boolean get() = A11yState.directTouch || keepFocus || fullscreenExplore
 
     /**
@@ -138,7 +138,7 @@ object VirtualKeys {
             host.onInitializeAccessibilityNodeInfo(info)
             val ks = refreshKeys(host)
             if (liftFor(host) || CustomToolbar.editing() || EditPanel.isOpen) {
-                // 讯飞式或被定制工具栏/编辑面板盖住：键盘对读屏不可见，焦点不落进底层按键
+                // 焦点保留模式或被定制工具栏/编辑面板盖住：键盘对读屏不可见，焦点不落进底层按键
                 info.contentDescription = null
                 info.isVisibleToUser = false
                 info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_ACCESSIBILITY_FOCUS)
@@ -258,12 +258,12 @@ object VirtualKeys {
 
     // ---------------- 悬停：摸到朗读，抬手输入，停留长按 ----------------
 
-    /** 讯飞式：读屏焦点留在编辑框，模块自己朗读、自己处理抬手 */
+    /** 焦点保留模式：读屏焦点留在编辑框，模块自己朗读、自己处理抬手 */
     val keepFocus: Boolean get() = Config.b("keepFocus") && Config.i("typeMode") != io.github.doubaoa11y.ConfigSpec.TYPE_DOUBLE_TAP
 
     // ---------------- 工具栏上方：交给读屏焦点 ----------------
     // 翻译栏、超级联想这类在工具栏上方的界面用读屏焦点操作（摸到读、双击执行），不用摸读抬手。
-    // 只在讯飞式、触摸浏览开着时这样做：触摸浏览关着时读屏没有焦点，照旧摸读。
+    // 只在焦点保留模式、触摸浏览开着时这样做：触摸浏览关着时读屏没有焦点，照旧摸读。
 
     private val focusAbove: Boolean get() = keepFocus && A11yState.active
 
@@ -371,7 +371,7 @@ object VirtualKeys {
     /** 键盘视图上的悬停。返回 true 表示已处理，豆包原来的悬停逻辑不再执行 */
     fun onHover(v: View, ev: MotionEvent): Boolean? {
         if (!enabled || CustomToolbar.editing()) return null
-        // 讯飞式下只有工具栏上方的翻译栏走这里（报虚拟按键给读屏），其余由根视图的摸读处理
+        // 焦点保留模式下只有工具栏上方的翻译栏走这里（报虚拟按键给读屏），其余由根视图的摸读处理
         val focusHost = keepFocus && isFocusHost(v)
         if (keepFocus && !focusHost) return null
         val lift = keepFocus && !focusHost
@@ -406,7 +406,7 @@ object VirtualKeys {
                 cancelHold()
                 val inside = ev.x >= 0 && ev.y >= 0 && ev.x < v.width && ev.y < v.height
                 val k = s.keys.getOrNull(old)
-                // 只有讯飞式由模块抬手输入；虚拟按键式由读屏自己在抬手时点击
+                // 只有焦点保留模式由模块抬手输入；虚拟按键式由读屏自己在抬手时点击
                 if (lift && inside && k != null && key != null && key.rect == k.rect) {
                     L.i("抬手输入「${k.speakable()}」")
                     tap(v, k)
@@ -466,7 +466,7 @@ object VirtualKeys {
         return true
     }
 
-    // ---------------- 讯飞式：整个键盘窗口统一接管 ----------------
+    // ---------------- 焦点保留模式：整个键盘窗口统一接管 ----------------
 
     /** 手指下面的东西：自绘键盘上的一个键，或者一个 Java 控件（候选词、工具栏按钮） */
     private class Target(val kb: View?, val key: Key?, val view: View?, val name: String) {

@@ -157,7 +157,7 @@ object FullscreenMode {
             if (!ServiceHooks.windowShown || !svc.isInputViewShown) return false
             val dv = svc.window?.window?.decorView as? ViewGroup ?: return false
             if (!dv.isShown) return false
-            // 天坦的判断比“显示标志”更严一层：键盘本体要真的在屏幕上撑着。
+            // 比“显示标志”更严一层：键盘本体要真的在屏幕上撑着。
             // 豆包切到某些面板时 isInputViewShown 还是 true，但键盘已经收起来了，
             // 这时候按全屏处理会顺手关掉触摸浏览。拿不到键盘视图时不阻塞（老机型兜底）。
             val v = findInputView(dv)
