@@ -134,6 +134,12 @@ class SettingsProvider : ContentProvider() {
                 val on = extras?.getBoolean("on", true) != false
                 ReaderBridge.readerControl(ctx, pkg, on)
             }
+            "dianmingSpeak" -> {
+                val text = extras?.getString("text").orEmpty()
+                require(text.length <= 200_000)
+                ReaderBridge.dianmingSpeak(ctx, text)
+            }
+            "dianmingStop" -> ReaderBridge.dianmingStop(ctx)
             else -> throw IllegalArgumentException("不支持的设置操作")
         }
         } finally { Binder.restoreCallingIdentity(identity) }

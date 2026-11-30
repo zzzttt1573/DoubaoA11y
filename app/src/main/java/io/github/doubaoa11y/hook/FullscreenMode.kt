@@ -527,6 +527,16 @@ object FullscreenMode {
     fun onRootHover(root: View, ev: MotionEvent): Boolean {
         if (!active || !wanted) return false
         val l = layer ?: return false
+        // 新的一串悬停若直接落在下半屏键盘/工具栏区域，先清掉上半屏可能残留的悬停跟踪状态，
+        // 避免随后下半屏的 HOVER_EXIT 被上半屏误吞。
+        if (ev.actionMasked == MotionEvent.ACTION_HOVER_ENTER && l.isHoverTracking) {
+            val probe = toLayer(root, l, ev)
+            if (probe == null) {
+                l.cancelHover()
+                return false
+            }
+            probe.recycle()
+        }
         // 手指原本在上半屏悬停、滑进了下半屏键盘区：取消上半屏悬停，交回键盘区处理
         if (ev.actionMasked == MotionEvent.ACTION_HOVER_MOVE && l.isHoverTracking) {
             val local = toLayer(root, l, ev)

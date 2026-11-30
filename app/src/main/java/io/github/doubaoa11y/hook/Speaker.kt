@@ -131,8 +131,34 @@ object Speaker {
     }
 
     private const val PKG_TALKMAN = "com.nirenr.talkman"
+    private const val PKG_DIANMING = "com.dianming.phoneapp"
 
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    private fun speakViaDianming(text: String): Boolean {
+        val c = ctx ?: return false
+        if (io.github.doubaoa11y.ReaderControlTransport.speakDianming(c, text)) return true
+        return try {
+            val res = c.contentResolver.call(
+                io.github.doubaoa11y.SettingsProvider.URI,
+                "dianmingSpeak",
+                null,
+                Bundle().apply { putString("text", text) },
+            )
+            res?.getBoolean("spoken", false) == true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun stopViaDianming() {
+        val c = ctx ?: return
+        io.github.doubaoa11y.ReaderControlTransport.stopDianming(c)
+        try {
+            c.contentResolver.call(io.github.doubaoa11y.SettingsProvider.URI, "dianmingStop", null, null)
+        } catch (_: Throwable) {
+        }
+    }
 
     private fun readerSay(text: String) {
         // sendAccessibilityEvent 必须在主线程调用；从朗读队列过来时投递回去
@@ -144,6 +170,10 @@ object Speaker {
         try {
             if (!m.isEnabled) return
             val now = SystemClock.uptimeMillis()
+            // 点明读屏在 TouchExplorationClosed 穿透状态下会静默所有无障碍事件播报，直接走 ISpeakService.speak
+            if (A11yState.readerPackage == PKG_DIANMING && ReaderControl.requested) {
+                if (speakViaDianming(text)) return
+            }
             // 解说收到无 source 的 HOVER_ENTER 时，若当前未按屏且上一条事件恰好是编辑框的
             // TYPE_VIEW_TEXT_SELECTION_CHANGED(8192)（常见于抬手打字刚写入组字串后），会静默丢弃播报。
             // 仅在解说下先发一次无副作用的 HOVER_EXIT(256) 刷新上一事件类型，避免候选和提示偶发漏读。
@@ -174,6 +204,10 @@ object Speaker {
         val m = am ?: return
         try {
             if (!m.isEnabled) return
+            if (A11yState.readerPackage == PKG_DIANMING && ReaderControl.requested) {
+                stopViaDianming()
+                return
+            }
             val ev = event(AccessibilityEvent.TYPE_VIEW_HOVER_EXIT)
             ev.packageName = pkg
             ev.className = "android.inputmethodservice.Keyboard\$Key"

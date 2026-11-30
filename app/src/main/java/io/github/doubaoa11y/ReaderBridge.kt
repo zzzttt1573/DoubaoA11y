@@ -338,6 +338,15 @@ object ReaderBridge {
         }
     }
 
+    fun dianmingSpeak(ctx: Context, text: String): Bundle = Bundle().apply {
+        putBoolean("spoken", ReaderControlTransport.speakDianming(ctx.applicationContext ?: ctx, text))
+    }
+
+    fun dianmingStop(ctx: Context): Bundle = Bundle().apply {
+        ReaderControlTransport.stopDianming(ctx.applicationContext ?: ctx)
+        putBoolean("stopped", true)
+    }
+
     private fun trackTokenLocked(token: IBinder?) {
         if (token == null || token === trackedToken) return
         unlinkTokenLocked()
@@ -472,14 +481,67 @@ object ReaderBridge {
 
 /** 模块代理和输入法本地共用读屏请求协议。 */
 internal object ReaderControlTransport {
-    private const val DIANMING = "com.dianming.phoneapp"
+    const val DIANMING = "com.dianming.phoneapp"
     private const val DIANMING_ACTION = "$DIANMING.SpeakServiceForApp"
+    private const val DIANMING_DESCRIPTOR = "com.dianming.phoneapp.ISpeakService"
+    private const val DIANMING_TX_CLEAR_SPEAK = 4
+    private const val DIANMING_TX_SET_BOOL = 23
+    private const val DIANMING_TX_SPEAK4 = 39
+    private const val DIANMING_TX_SPEAK3 = 57
+    private const val DIANMING_KEY_CLOSED = "TouchExplorationClosed"
     val CONTROL_PACKAGES = setOf("com.bjbyhd.voiceback", "com.bjbyhd.screenreader", DIANMING)
+
+    private val dmLock = Any()
+    private var dmRemote: IBinder? = null
+    private var dmBinding = false
+    private var dmPendingClosed: Boolean? = null
+    private var dmLatch: CountDownLatch? = null
+
+    private val dmConn = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            val closedToSend: Boolean?
+            val latch: CountDownLatch?
+            synchronized(dmLock) {
+                dmRemote = service
+                dmBinding = false
+                closedToSend = dmPendingClosed
+                latch = dmLatch
+                dmLatch = null
+            }
+            if (service != null && closedToSend != null) {
+                transactDianmingClosed(service, closedToSend)
+            }
+            latch?.countDown()
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            val latch: CountDownLatch?
+            synchronized(dmLock) {
+                dmRemote = null
+                latch = dmLatch
+                dmLatch = null
+            }
+            latch?.countDown()
+        }
+
+        override fun onBindingDied(name: ComponentName?) {
+            val latch: CountDownLatch?
+            synchronized(dmLock) {
+                dmRemote = null
+                dmBinding = false
+                latch = dmLatch
+                dmLatch = null
+            }
+            latch?.countDown()
+        }
+    }
 
     fun send(c: Context, pkg: String, on: Boolean) {
         require(pkg in CONTROL_PACKAGES) { "不支持的读屏包名" }
         if (pkg == DIANMING) {
-            startDianming(c, on)
+            if (!sendDianmingBinder(c, on)) {
+                startDianmingLegacy(c, on)
+            }
         } else {
             c.sendBroadcast(
                 Intent("com.bjbyhd.action.TOUCH_EXPLORATION")
@@ -490,7 +552,144 @@ internal object ReaderControlTransport {
         }
     }
 
-    private fun startDianming(c: Context, on: Boolean) {
+    /**
+     * 新版点明读屏（Android 15/16 及 15.10+）通过绑定 SpeakServiceForApp 调用
+     * ISpeakService tx=23 ("TouchExplorationClosed", true/false) 触发区域穿透或恢复触摸浏览，
+     * 不依赖安装点明输入法。
+     */
+    private fun sendDianmingBinder(c: Context, on: Boolean): Boolean {
+        val closed = !on
+        val current: IBinder?
+        var needBind = false
+        var latch: CountDownLatch? = null
+        synchronized(dmLock) {
+            dmPendingClosed = closed
+            current = dmRemote
+            if (current == null) {
+                if (!dmBinding) {
+                    dmBinding = true
+                    needBind = true
+                    dmLatch = CountDownLatch(1)
+                }
+                latch = dmLatch
+            }
+        }
+        if (current != null) {
+            if (transactDianmingClosed(current, closed)) return true
+            synchronized(dmLock) {
+                if (dmRemote === current) dmRemote = null
+            }
+            return false
+        }
+        if (needBind) {
+            val app = c.applicationContext ?: c
+            val intent = Intent(DIANMING_ACTION).setPackage(DIANMING)
+            val bound = try {
+                app.bindService(intent, dmConn, Context.BIND_AUTO_CREATE)
+            } catch (_: Throwable) {
+                false
+            }
+            if (!bound) {
+                val failLatch: CountDownLatch?
+                synchronized(dmLock) {
+                    dmBinding = false
+                    failLatch = dmLatch
+                    dmLatch = null
+                }
+                failLatch?.countDown()
+                return false
+            }
+        }
+        // 非主线程（如模块 ContentProvider 代理线程）短等绑定回调完成；主线程直接异步生效不阻塞 UI
+        if (Looper.myLooper() != Looper.getMainLooper() && latch != null) {
+            try {
+                latch.await(200, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+            }
+        }
+        return true
+    }
+
+    /** 点明处于 TouchExplorationClosed 穿透态时会静默无障碍事件播报，直接通过已绑定的 ISpeakService 播报 */
+    fun speakDianming(c: Context, text: String): Boolean {
+        if (text.isEmpty()) return false
+        val b = synchronized(dmLock) { dmRemote } ?: return false
+        if (transactDianmingSpeak3(b, text)) return true
+        return transactDianmingSpeak4(b, text)
+    }
+
+    fun stopDianming(c: Context) {
+        val b = synchronized(dmLock) { dmRemote } ?: return
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        try {
+            data.writeInterfaceToken(DIANMING_DESCRIPTOR)
+            if (b.transact(DIANMING_TX_CLEAR_SPEAK, data, reply, 0)) reply.readException()
+        } catch (_: Throwable) {
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
+    private fun transactDianmingSpeak3(b: IBinder, text: String): Boolean {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken(DIANMING_DESCRIPTOR)
+            data.writeString(text)
+            data.writeInt(0)
+            data.writeStrongBinder(null)
+            val ok = b.transact(DIANMING_TX_SPEAK3, data, reply, 0)
+            if (ok) reply.readException()
+            ok
+        } catch (_: Throwable) {
+            false
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
+    private fun transactDianmingSpeak4(b: IBinder, text: String): Boolean {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken(DIANMING_DESCRIPTOR)
+            data.writeInt(0)
+            data.writeString(text)
+            data.writeInt(0)
+            data.writeStrongBinder(null)
+            val ok = b.transact(DIANMING_TX_SPEAK4, data, reply, 0)
+            if (ok) reply.readException()
+            ok
+        } catch (_: Throwable) {
+            false
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
+    private fun transactDianmingClosed(b: IBinder, closed: Boolean): Boolean {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken(DIANMING_DESCRIPTOR)
+            data.writeString(DIANMING_KEY_CLOSED)
+            data.writeInt(if (closed) 1 else 0)
+            val ok = b.transact(DIANMING_TX_SET_BOOL, data, reply, 0)
+            if (ok) reply.readException()
+            ok
+        } catch (_: Throwable) {
+            false
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
+    private fun startDianmingLegacy(c: Context, on: Boolean) {
         val intent = Intent(DIANMING_ACTION).setPackage(DIANMING)
             .putExtra("TouchExplorationMode", if (on) 1 else 0)
             .putExtra("notifyInput", true)

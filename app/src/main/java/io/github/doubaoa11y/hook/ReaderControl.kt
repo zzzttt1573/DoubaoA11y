@@ -35,6 +35,7 @@ object ReaderControl {
 
     fun shown() {
         visible = true
+        sync()
         scheduleTick()
     }
 
