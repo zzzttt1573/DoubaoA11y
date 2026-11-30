@@ -132,7 +132,8 @@ class SettingsProvider : ContentProvider() {
             "readerControl" -> {
                 val pkg = extras?.getString("pkg").orEmpty()
                 val on = extras?.getBoolean("on", true) != false
-                ReaderBridge.readerControl(ctx, pkg, on)
+                val imeWindowOnly = extras?.getBoolean("imeWindowOnly", false) == true
+                ReaderBridge.readerControl(ctx, pkg, on, imeWindowOnly)
             }
             "dianmingSpeak" -> {
                 val text = extras?.getString("text").orEmpty()

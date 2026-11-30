@@ -328,9 +328,9 @@ object ReaderBridge {
         return Bundle().apply { putBoolean("applied", ok) }
     }
 
-    fun readerControl(ctx: Context, pkg: String, on: Boolean): Bundle = Bundle().apply {
+    fun readerControl(ctx: Context, pkg: String, on: Boolean, imeWindowOnly: Boolean = false): Bundle = Bundle().apply {
         try {
-            ReaderControlTransport.send(ctx.applicationContext ?: ctx, pkg, on)
+            ReaderControlTransport.send(ctx.applicationContext ?: ctx, pkg, on, imeWindowOnly)
             putBoolean("applied", true)
         } catch (t: Throwable) {
             putBoolean("applied", false)
@@ -487,29 +487,32 @@ internal object ReaderControlTransport {
     private const val DIANMING_TX_CLEAR_SPEAK = 4
     private const val DIANMING_TX_SET_BOOL = 23
     private const val DIANMING_TX_SPEAK4 = 39
+    private const val DIANMING_TX_IME_PASSTHROUGH = 53
     private const val DIANMING_TX_SPEAK3 = 57
     private const val DIANMING_KEY_CLOSED = "TouchExplorationClosed"
     val CONTROL_PACKAGES = setOf("com.bjbyhd.voiceback", "com.bjbyhd.screenreader", DIANMING)
 
+    private data class DmRequest(val on: Boolean, val imeWindowOnly: Boolean)
+
     private val dmLock = Any()
     private var dmRemote: IBinder? = null
     private var dmBinding = false
-    private var dmPendingClosed: Boolean? = null
+    private var dmPending: DmRequest? = null
     private var dmLatch: CountDownLatch? = null
 
     private val dmConn = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            val closedToSend: Boolean?
+            val req: DmRequest?
             val latch: CountDownLatch?
             synchronized(dmLock) {
                 dmRemote = service
                 dmBinding = false
-                closedToSend = dmPendingClosed
+                req = dmPending
                 latch = dmLatch
                 dmLatch = null
             }
-            if (service != null && closedToSend != null) {
-                transactDianmingClosed(service, closedToSend)
+            if (service != null && req != null) {
+                applyDianmingRequest(service, req)
             }
             latch?.countDown()
         }
@@ -536,10 +539,10 @@ internal object ReaderControlTransport {
         }
     }
 
-    fun send(c: Context, pkg: String, on: Boolean) {
+    fun send(c: Context, pkg: String, on: Boolean, imeWindowOnly: Boolean = false) {
         require(pkg in CONTROL_PACKAGES) { "不支持的读屏包名" }
         if (pkg == DIANMING) {
-            if (!sendDianmingBinder(c, on)) {
+            if (!sendDianmingBinder(c, on, imeWindowOnly)) {
                 startDianmingLegacy(c, on)
             }
         } else {
@@ -553,17 +556,19 @@ internal object ReaderControlTransport {
     }
 
     /**
-     * 新版点明读屏（Android 15/16 及 15.10+）通过绑定 SpeakServiceForApp 调用
-     * ISpeakService tx=23 ("TouchExplorationClosed", true/false) 触发区域穿透或恢复触摸浏览，
-     * 不依赖安装点明输入法。
+     * 新版点明读屏（Android 11+ / 15.10+）通过绑定 SpeakServiceForApp 调用：
+     * - 半屏模式（imeWindowOnly=true）：调用 ISpeakService tx=53 仅穿透 TYPE_INPUT_METHOD 键盘窗口，
+     *   键盘上方的 App 界面保留点明正常触摸浏览；
+     * - 全屏模式（imeWindowOnly=false）：调用 tx=23 ("TouchExplorationClosed", true) 整屏穿透；
+     * - 恢复（on=true）：同时清除 tx=53 与 tx=23，确保即使输入法窗口已消失也能彻底恢复穿透区。
      */
-    private fun sendDianmingBinder(c: Context, on: Boolean): Boolean {
-        val closed = !on
+    private fun sendDianmingBinder(c: Context, on: Boolean, imeWindowOnly: Boolean): Boolean {
+        val req = DmRequest(on = on, imeWindowOnly = imeWindowOnly && android.os.Build.VERSION.SDK_INT >= 30)
         val current: IBinder?
         var needBind = false
         var latch: CountDownLatch? = null
         synchronized(dmLock) {
-            dmPendingClosed = closed
+            dmPending = req
             current = dmRemote
             if (current == null) {
                 if (!dmBinding) {
@@ -575,7 +580,7 @@ internal object ReaderControlTransport {
             }
         }
         if (current != null) {
-            if (transactDianmingClosed(current, closed)) return true
+            if (applyDianmingRequest(current, req)) return true
             synchronized(dmLock) {
                 if (dmRemote === current) dmRemote = null
             }
@@ -608,6 +613,39 @@ internal object ReaderControlTransport {
             }
         }
         return true
+    }
+
+    private fun applyDianmingRequest(b: IBinder, req: DmRequest): Boolean {
+        return if (req.on) {
+            // 恢复：先撤仅 IME 窗口穿透，再撤整屏穿透（兜底输入法窗口已消失时也能清空穿透区）
+            val ok1 = transactDianmingImePassthrough(b, false)
+            val ok2 = transactDianmingClosed(b, false)
+            ok1 || ok2
+        } else if (req.imeWindowOnly) {
+            // 半屏：先确保整屏穿透已关，再开仅 IME 窗口穿透（tx=53）
+            transactDianmingClosed(b, false)
+            transactDianmingImePassthrough(b, true)
+        } else {
+            // 全屏：整屏穿透（tx=23）
+            transactDianmingClosed(b, true)
+        }
+    }
+
+    private fun transactDianmingImePassthrough(b: IBinder, enable: Boolean): Boolean {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken(DIANMING_DESCRIPTOR)
+            data.writeInt(if (enable) 1 else 0)
+            val ok = b.transact(DIANMING_TX_IME_PASSTHROUGH, data, reply, 0)
+            if (ok) reply.readException()
+            ok
+        } catch (_: Throwable) {
+            false
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
     }
 
     /** 点明处于 TouchExplorationClosed 穿透态时会静默无障碍事件播报，直接通过已绑定的 ISpeakService 播报 */

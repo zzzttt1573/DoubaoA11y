@@ -163,12 +163,12 @@ class GestureLayer(ctx: Context) : View(ctx) {
     private var maxFingers = 1
     private var fired = false
 
-    /** 单指往返/折线跟踪状态：仅当首段方向绑定了折线或往返动作时才启用 */
+    /** 单指纯几何轨迹识别器（抬手统一裁决折线/往返，消除 U 型顶部中途误判） */
+    private val singleTracker = SingleFingerGestureTracker()
+    /** 首段方向是否有绑定折线/往返（用于决定是否挂起普通滑动与拖移首步等待窗） */
     private var compoundFirstDir = GestureMap.DIR_NONE
-    private var turnX = 0f
-    private var turnY = 0f
 
-    /** 拖动状态（第一版位移+间隔双重门控）：必须手指持续移动超过阈值且间隔达到 fsDragMs 才触发，停住绝不触发 */
+    /** 拖动状态：进入后按位移 + fsDragMs 间隔平稳重复，停住绝不触发 */
     private var dragging = false
     private var gestureLocked = false
     private var dragX = 0f
@@ -182,23 +182,15 @@ class GestureLayer(ctx: Context) : View(ctx) {
         pendingSlideSlot = null
         pendingSlideHow = ""
         dragAt = 0L
+        singleTracker.reset()
     }
 
-    /** 检查从首段主轴极值锚点到当前点是否构成已绑定的单指折线或往返手势 */
-    private fun tryFireCompound(curX: Float, curY: Float): Boolean {
-        if (compoundFirstDir == GestureMap.DIR_NONE || maxFingers != 1) return false
-        val tdx = curX - turnX
-        val tdy = curY - turnY
-        val secondDir = GestureMap.directionOf(tdx, tdy, turnSlop)
-        if (secondDir == GestureMap.DIR_NONE || secondDir == compoundFirstDir) return false
-        val compSlot = GestureMap.compoundSlot(compoundFirstDir, secondDir) ?: return false
-        if (GestureMap.actionOf(compSlot) == ConfigSpec.ACT_NONE) return false
-        val label = if (GestureMap.isOppositeDir(compoundFirstDir, secondDir)) "单指往返" else "单指折线"
-        stopDragTimers()
-        fired = true
-        gestureLocked = true
-        fire(compSlot, label)
-        return true
+    private fun dragSlotForDir(dir: Int): Int = when (dir) {
+        GestureMap.DIR_LEFT -> ConfigSpec.G_DRAG_LEFT
+        GestureMap.DIR_RIGHT -> ConfigSpec.G_DRAG_RIGHT
+        GestureMap.DIR_UP -> ConfigSpec.G_DRAG_UP
+        GestureMap.DIR_DOWN -> ConfigSpec.G_DRAG_DOWN
+        else -> ConfigSpec.G_DRAG_RIGHT
     }
 
     /** 等待判定的单指单击（等看有没有第二次点击） */
@@ -305,6 +297,7 @@ class GestureLayer(ctx: Context) : View(ctx) {
                 gestureLocked = false
                 tracking = ev.y <= height
                 if (!tracking) return false
+                singleTracker.onDown(ev.x, ev.y, ev.eventTime, slop, turnSlop, density)
                 // 手指落到上半屏手势区：什么都不做。
                 // 以前这里震一下、fireSlot 里再震一下，用户的感觉就是“上半屏做任何操作都震两次”。
                 // 现在震动只在真正执行手势时发一次（见 fireSlot），摸到不震。
@@ -316,12 +309,20 @@ class GestureLayer(ctx: Context) : View(ctx) {
                 fingers = ev.pointerCount
                 if (fingers > maxFingers) maxFingers = fingers
                 if (prevMax < 2 && ev.pointerCount >= 2) {
-                    // 第二根手指刚落屏：以两指中心点重新定锚，避免第一根抬手时 pointerIndex 跳变导致位移炸裂
+                    // 第二根手指刚落屏：若单指已进入拖动则直接锁死收尾，避免锚点突变产生一步跳变
+                    if (dragging) {
+                        stopDragTimers()
+                        dragging = false
+                        fired = true
+                        gestureLocked = true
+                        return true
+                    }
+                    // 以两指中心点重新定锚，避免第一根抬手时 pointerIndex 跳变导致位移炸裂
                     cancelTap()
                     // 若正在等待上一拍双指单击，暂停定时但不清 twoTapPending，等本拍抬手判双指双击
                     main.removeCallbacks(twoSingleRunner)
                     main.removeCallbacks(twoTapExpireRunner)
-                    if (!fired && pendingSlideSlot != null) stopDragTimers()
+                    if (!fired && pendingSlideSlot != null) stopDragTimers() else singleTracker.reset()
                     val cx = midX(ev)
                     val cy = midY(ev)
                     downX = cx
@@ -334,6 +335,7 @@ class GestureLayer(ctx: Context) : View(ctx) {
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!tracking) return false
+                if (gestureLocked) return true
                 if (maxFingers >= 2 && ev.pointerCount < 2) {
                     // 双指手势已抬起一根手指，忽略剩余单指的残余位移，防止 pointer0 切换误触发滑动
                     return true
@@ -343,6 +345,8 @@ class GestureLayer(ctx: Context) : View(ctx) {
                 if (maxFingers >= 2) {
                     twoUpX = curX
                     twoUpY = curY
+                } else if (!dragging) {
+                    singleTracker.onMove(ev)
                 }
                 val moveSlop = if (maxFingers >= 2) twoSlideSlop else slop
                 val dx = curX - downX
@@ -360,14 +364,10 @@ class GestureLayer(ctx: Context) : View(ctx) {
                         val firstDir = if (maxFingers == 1) GestureMap.singleSlideDir(slideSlot) else GestureMap.DIR_NONE
                         val deferForCompound = firstDir != GestureMap.DIR_NONE && GestureMap.hasCompoundStartingWith(firstDir)
                         if (deferForDrag || deferForCompound) {
-                            // 拖动或单指折线/往返：无定时器挂起普通滑动；短划/快划抬手走普通滑动，继续拖满间隔走拖动，停住不触发
+                            // 拖动或单指折线/往返：挂起普通滑动；折线/往返统一在抬手时按完整轨迹裁决
                             pendingSlideSlot = slideSlot
                             pendingSlideHow = how
-                            if (deferForCompound) {
-                                compoundFirstDir = firstDir
-                                turnX = curX
-                                turnY = curY
-                            }
+                            if (deferForCompound) compoundFirstDir = firstDir
                             dragX = curX
                             dragY = curY
                             dragAt = ev.eventTime
@@ -382,47 +382,13 @@ class GestureLayer(ctx: Context) : View(ctx) {
                     return true
                 }
                 if (pendingSlideSlot != null && !dragging) {
-                    var allowDragEnter = Config.b("fsDrag")
-                    if (compoundFirstDir != GestureMap.DIR_NONE && maxFingers == 1) {
-                        val tdx = curX - turnX
-                        val tdy = curY - turnY
-                        val advancing = when (compoundFirstDir) {
-                            GestureMap.DIR_LEFT -> curX < turnX && (turnX - curX) >= kotlin.math.abs(tdy)
-                            GestureMap.DIR_RIGHT -> curX > turnX && (curX - turnX) >= kotlin.math.abs(tdy)
-                            GestureMap.DIR_UP -> curY < turnY && (turnY - curY) >= kotlin.math.abs(tdx)
-                            GestureMap.DIR_DOWN -> curY > turnY && (curY - turnY) >= kotlin.math.abs(tdx)
-                            else -> false
-                        }
-                        if (advancing) {
-                            // 只更新首段主轴极值坐标，保留垂直轴基准线，避免圆角拐弯时侧向位移被逐帧吃掉
-                            when (compoundFirstDir) {
-                                GestureMap.DIR_LEFT -> turnX = minOf(turnX, curX)
-                                GestureMap.DIR_RIGHT -> turnX = maxOf(turnX, curX)
-                                GestureMap.DIR_UP -> turnY = minOf(turnY, curY)
-                                GestureMap.DIR_DOWN -> turnY = maxOf(turnY, curY)
-                            }
-                            val crossDrift = when (compoundFirstDir) {
-                                GestureMap.DIR_LEFT, GestureMap.DIR_RIGHT -> kotlin.math.abs(curY - turnY)
-                                else -> kotlin.math.abs(curX - turnX)
-                            }
-                            if (crossDrift >= slop * 0.8f) allowDragEnter = false
-                        } else {
-                            allowDragEnter = false
-                        }
-                        if (tryFireCompound(curX, curY)) return true
-                    }
-                    if (allowDragEnter) {
-                        val mx = curX - dragX
-                        val my = curY - dragY
-                        val gap = Config.i("fsDragMs").coerceIn(100, 2000).toLong()
-                        // 同方向同时绑定折线/往返时，给拐弯留出更充裕窗口，避免慢划折线被拖动抢跑
-                        val enterGap = if (compoundFirstDir != GestureMap.DIR_NONE) maxOf(gap, 420L) else gap
-                        if ((kotlin.math.abs(mx) > moveSlop || kotlin.math.abs(my) > moveSlop) &&
-                            ev.eventTime - dragAt >= enterGap
+                    if (maxFingers == 1) {
+                        // 单指折线/往返绝不在 MOVE 中途抢跑；仅在直线持续推进且无拐弯证据时进入拖动
+                        if (Config.b("fsDrag") &&
+                            singleTracker.canEnterDrag(ev.eventTime, compoundFirstDir != GestureMap.DIR_NONE)
                         ) {
-                            val slot = GestureMap.dragSlot(maxFingers, mx, my)
+                            val slot = dragSlotForDir(singleTracker.firstDir)
                             if (GestureMap.actionOf(slot) != ConfigSpec.ACT_NONE) {
-                                // 直接进入拖动并丢弃挂起的普通滑动，第一步不再误触发滑动手势
                                 compoundFirstDir = GestureMap.DIR_NONE
                                 pendingSlideSlot = null
                                 fired = true
@@ -430,17 +396,35 @@ class GestureLayer(ctx: Context) : View(ctx) {
                                 dragX = curX
                                 dragY = curY
                                 dragAt = ev.eventTime
-                                fire(slot, if (maxFingers >= 2) "双指拖动" else "单指拖动")
+                                fire(slot, "单指拖动")
+                            }
+                        }
+                    } else if (Config.b("fsDrag")) {
+                        val mx = curX - dragX
+                        val my = curY - dragY
+                        if ((kotlin.math.abs(mx) > moveSlop || kotlin.math.abs(my) > moveSlop) &&
+                            ev.eventTime - dragAt >= 230L
+                        ) {
+                            val slot = GestureMap.dragSlot(maxFingers, mx, my)
+                            if (GestureMap.actionOf(slot) != ConfigSpec.ACT_NONE) {
+                                pendingSlideSlot = null
+                                fired = true
+                                dragging = true
+                                dragX = curX
+                                dragY = curY
+                                dragAt = ev.eventTime
+                                fire(slot, "双指拖动")
                             }
                         }
                     }
                     return true
                 }
-                // 已经进入拖动状态且手指继续移动：位移超过阈值且间隔达到 fsDragMs 才触发下一步（折线锁定或停住绝不触发）
-                if (gestureLocked || !dragging || !Config.b("fsDrag")) return true
+                // 已经进入拖动状态且手指继续移动：位移超过步长且间隔达到 fsDragMs 才触发下一步（停住绝不触发）
+                if (!dragging || !Config.b("fsDrag")) return true
+                val stepSlop = if (maxFingers >= 2) moveSlop else maxOf(10f * density, 0.8f * slop)
                 val mx = curX - dragX
                 val my = curY - dragY
-                if (kotlin.math.abs(mx) <= moveSlop && kotlin.math.abs(my) <= moveSlop) return true
+                if (kotlin.math.abs(mx) <= stepSlop && kotlin.math.abs(my) <= stepSlop) return true
                 val gap = Config.i("fsDragMs").coerceIn(100, 2000).toLong()
                 if (ev.eventTime - dragAt < gap) return true
                 val slot = GestureMap.dragSlot(maxFingers, mx, my)
@@ -490,14 +474,32 @@ class GestureLayer(ctx: Context) : View(ctx) {
                 val pendingHow = pendingSlideHow
                 val wasDragging = dragging
                 if (pending != null && !fired && !wasDragging) {
-                    // 抬手末点先补判一次折线/往返，避免快速拐角在 UP 帧越阈被退回成直线滑动
-                    if (!tryFireCompound(ev.x, ev.y)) {
+                    if (maxFingers == 1 && compoundFirstDir != GestureMap.DIR_NONE) {
+                        val upRes = singleTracker.classifyOnUp(ev.x, ev.y, ev.eventTime)
+                        stopDragTimers()
+                        dragging = false
+                        fired = true
+                        when (upRes) {
+                            is SingleFingerGestureTracker.UpResult.Compound -> {
+                                val compSlot = GestureMap.compoundSlot(upRes.firstDir, upRes.secondDir)
+                                if (compSlot != null && GestureMap.actionOf(compSlot) != ConfigSpec.ACT_NONE) {
+                                    val label = if (GestureMap.isOppositeDir(upRes.firstDir, upRes.secondDir)) "单指往返" else "单指折线"
+                                    fire(compSlot, label)
+                                }
+                                // 明确转弯但目标折线槽未绑定：直接消费，不误回落成普通滑动
+                            }
+                            SingleFingerGestureTracker.UpResult.AmbiguousTurn -> {
+                                // 明显转弯但角度存在歧义：直接消费，不误发其他动作
+                            }
+                            is SingleFingerGestureTracker.UpResult.Straight,
+                            SingleFingerGestureTracker.UpResult.None,
+                            -> fire(pending, pendingHow)
+                        }
+                    } else {
                         stopDragTimers()
                         dragging = false
                         fired = true
                         fire(pending, pendingHow)
-                    } else {
-                        dragging = false
                     }
                 } else {
                     stopDragTimers()
