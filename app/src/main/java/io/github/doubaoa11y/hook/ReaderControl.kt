@@ -7,7 +7,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.PowerManager
 import android.os.SystemClock
 import io.github.doubaoa11y.ConfigSpec
 import io.github.doubaoa11y.ReaderControlTransport
@@ -21,9 +20,29 @@ object ReaderControl {
     private var lastDianmingImeOnly: Boolean? = null
     val requested: Boolean get() = policy.owner.isNotEmpty()
 
-    private val dianmingRefresh = Runnable {
-        if (visible && requested && A11yState.readerPackage == ReaderControlTransport.DIANMING && !FullscreenMode.active) {
-            send(ReaderControlTransport.DIANMING, on = false, imeWindowOnly = true)
+    private fun conditions(pkg: String) = ReaderControlPolicy.Conditions(
+        pkg = pkg,
+        fullscreen = FullscreenMode.active || (pkg == ReaderControlTransport.DIANMING && Build.VERSION.SDK_INT >= 30),
+        windowEligible = visible && ServiceHooks.allowsPassThrough(),
+        recording = A11yState.recording,
+        doubleTap = Config.typeMode == ConfigSpec.TYPE_DOUBLE_TAP,
+        panelOpen = TatansBridge.panelOpen(),
+        explorationOn = !A11yState.explorationOff,
+    )
+
+    private var halfSwitch = 0L
+
+    private fun rememberMode(imeOnly: Boolean?) {
+        if (lastDianmingImeOnly == imeOnly) return
+        lastDianmingImeOnly = imeOnly
+        val change = ++halfSwitch
+        if (imeOnly != true) return
+        ServiceHooks.later(220, "ReaderControl.halfRefresh") {
+            val pkg = A11yState.readerPackage
+            if (halfSwitch == change && policy.controls(pkg) && pkg == ReaderControlTransport.DIANMING &&
+                !FullscreenMode.active && conditions(pkg).wantsPause) {
+                send(pkg, on = false, imeWindowOnly = true)
+            }
         }
     }
 
@@ -48,15 +67,16 @@ object ReaderControl {
 
     fun hidden() {
         visible = false
-        main.removeCallbacks(dianmingRefresh)
-        lastDianmingImeOnly = null
+        rememberMode(null)
         restore()
         scheduleTick()
     }
 
     private val tick = Runnable {
         try {
-            if (visible) {
+            if (visible && !ServiceHooks.allowsPassThrough()) {
+                ServiceHooks.endWindow("巡检发现键盘窗口不可见")
+            } else if (visible) {
                 sync()
             } else {
                 restore()
@@ -78,36 +98,17 @@ object ReaderControl {
 
     fun sync() {
         try {
-            val c = context ?: return
             val pkg = A11yState.readerPackage
-            val dmHalfCapable = visible && pkg == ReaderControlTransport.DIANMING && Build.VERSION.SDK_INT >= 30
-            val imeOnly = dmHalfCapable && !FullscreenMode.active
-            val state = ReaderControlPolicy.Conditions(
-                pkg = pkg,
-                fullscreen = FullscreenMode.active || dmHalfCapable,
-                awake = (c.getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive,
-                recording = A11yState.recording,
-                doubleTap = Config.typeMode == ConfigSpec.TYPE_DOUBLE_TAP,
-                panelOpen = TatansBridge.panelOpen(),
-                explorationOn = !A11yState.explorationOff,
-            )
+            val state = conditions(pkg)
+            val imeOnly = pkg == ReaderControlTransport.DIANMING && !FullscreenMode.active
             policy.sync(state, SystemClock::uptimeMillis, ::saveOwner) { targetPkg, on ->
                 send(targetPkg, on, imeWindowOnly = !on && imeOnly)
             }
             // 点明在全屏与半屏之间切换时实时更新穿透范围（tx=23 整屏 <-> tx=53 仅键盘窗口）
-            if (requested && pkg == ReaderControlTransport.DIANMING && state.wantsPause && lastDianmingImeOnly != imeOnly) {
-                if (send(pkg, on = false, imeWindowOnly = imeOnly)) {
-                    lastDianmingImeOnly = imeOnly
-                    if (imeOnly) {
-                        main.removeCallbacks(dianmingRefresh)
-                        main.postDelayed(dianmingRefresh, 220L)
-                    }
-                }
+            if (policy.controls(pkg) && pkg == ReaderControlTransport.DIANMING && state.wantsPause && lastDianmingImeOnly != imeOnly) {
+                if (!send(pkg, on = false, imeWindowOnly = imeOnly)) rememberMode(null)
             }
-            if (!requested) {
-                lastDianmingImeOnly = null
-                main.removeCallbacks(dianmingRefresh)
-            }
+            if (!requested) rememberMode(null)
         } catch (t: Throwable) {
             L.hookError("ReaderControl.sync", t)
             restore()
@@ -170,26 +171,21 @@ object ReaderControl {
 
     private fun send(pkg: String, on: Boolean, imeWindowOnly: Boolean = false): Boolean {
         val c = context ?: return false
-        val viaProxy = if (canSeePackage(c, pkg)) {
-            if (sendLocally(c, pkg, on, imeWindowOnly)) false
-            else if (sendViaProxy(c, pkg, on, imeWindowOnly)) true
-            else return false
-        } else {
-            if (sendViaProxy(c, pkg, on, imeWindowOnly)) true
-            else if (sendLocally(c, pkg, on, imeWindowOnly)) false
-            else return false
+        // 同一 owner 的切换和恢复必须回到实际启用它的进程。
+        val route = if (pkg == ReaderControlTransport.DIANMING) recovery?.getString("dmRoute", null) else null
+        val preferProxy = route == "proxy" || (route == null && !canSeePackage(c, pkg))
+        fun deliver(proxy: Boolean) = if (proxy) sendViaProxy(c, pkg, on, imeWindowOnly)
+            else sendLocally(c, pkg, on, imeWindowOnly)
+        val viaProxy = when {
+            deliver(preferProxy) -> preferProxy
+            route == null && deliver(!preferProxy) -> !preferProxy
+            else -> return false
         }
         if (pkg == ReaderControlTransport.DIANMING) {
-            if (on) {
-                lastDianmingImeOnly = null
-                main.removeCallbacks(dianmingRefresh)
-            } else {
-                lastDianmingImeOnly = imeWindowOnly
-                if (imeWindowOnly) {
-                    main.removeCallbacks(dianmingRefresh)
-                    main.postDelayed(dianmingRefresh, 220L)
-                }
-            }
+            recovery?.edit()?.apply {
+                if (on) remove("dmRoute") else putString("dmRoute", if (viaProxy) "proxy" else "local")
+            }?.commit()
+            rememberMode(if (on) null else imeWindowOnly)
         }
         val mode = when {
             on -> "恢复触摸浏览"

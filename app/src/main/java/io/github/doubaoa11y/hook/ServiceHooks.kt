@@ -28,6 +28,10 @@ object ServiceHooks {
         }))
         Hooker.method(c, "onStartInputView", arrayOf(EditorInfo::class.java, Boolean::class.javaPrimitiveType!!),
             SafeHook("onStartInputView", after = { p ->
+                if (ViewA11yHooks.service !== p.thisObject) return@SafeHook
+                cancelHide("onStartInputView")
+                cancelFinish()
+                if (!windowShown && actualWindowVisible()) beginWindow()
                 val ei = p.args[0] as? EditorInfo
                 val pulled = appContext?.let { Config.pull(it) } == true
                 if (pulled) ToolbarInject.refreshToolbar()
@@ -64,22 +68,14 @@ object ServiceHooks {
             SafeHook("fullscreen.insets", after = { p -> FullscreenMode.onComputeInsets(p.args[0]) }))
         Hooker.method(c, "onDestroy", arrayOf(), SafeHook("fullscreen.destroy", before = { p ->
             if (ViewA11yHooks.service !== p.thisObject) return@SafeHook
-            try {
-                FullscreenMode.shutdown()
-                ReaderControl.hidden()
-                TatansBridge.onHidden()
-                EditOptions.onKeyboardHidden()
-                Speaker.stop()
-            } finally {
-                if (ViewA11yHooks.service === p.thisObject) ViewA11yHooks.service = null
-            }
+            endWindow("onDestroy")
+            ViewA11yHooks.service = null
         }))
-        Hooker.method(c, "onWindowShown", arrayOf(), SafeHook("onWindowShown", after = { _ ->
-            cancelHide("onWindowShown")
-            windowShown = true
+        Hooker.method(c, "onWindowShown", arrayOf(), SafeHook("onWindowShown", after = { p ->
+            if (ViewA11yHooks.service !== p.thisObject) return@SafeHook
+            guarded("A11yState.refreshState") { A11yState.refreshState("键盘显示") }
+            beginWindow()
             LogStore.ensureCrashHandler(appContext)
-            A11yState.refreshState("键盘显示")
-            ReaderControl.shown()
             L.i("键盘窗口显示（${A11yState.describe()}）")
             if (A11yState.recording) ViewA11yHooks.dumpTreeLater("键盘显示后")
             // 豆包刚启动时键盘没切换过，收不到切换回调，不知道是九键还是全键：显示时查一次
@@ -90,7 +86,6 @@ object ServiceHooks {
             }
             KeyboardState.onShown()
             ClipboardNav.onKeyboardShown()
-            TatansBridge.onShown()
             FullscreenMode.onWindowShown()
             ReaderControl.sync()
             ModuleEntries.toolbar()
@@ -102,56 +97,106 @@ object ServiceHooks {
             ViewA11yHooks.service?.window?.window?.decorView?.let { StretchPanel.watch(it) }
             if (A11yState.recording && KeyboardViewHooks.isEmpty()) KeyboardViewHooks.requestFullRedraw("键盘显示时键位表为空")
         }))
-        Hooker.method(c, "onWindowHidden", arrayOf(), SafeHook("onWindowHidden", after = { _ ->
-            hideSoon("onWindowHidden")
-            windowShown = false
-            FullscreenMode.onWindowHidden()
-            ReaderControl.hidden()
-            EditOptions.onKeyboardHidden()
-            EditActions.onWindowHidden()
-            ClipboardNav.onKeyboardHidden()
-            Speaker.stop()
-            KeyboardOps.resetVoice()
-            Voice.onInputEnd()
-            Candidates.reset("键盘收起")
-            TatansBridge.onHidden()
-            VirtualKeys.reset()
-            EditPanel.close()
-            L.i("键盘窗口隐藏")
+        Hooker.method(c, "onWindowHidden", arrayOf(), SafeHook("onWindowHidden", after = { p ->
+            if (ViewA11yHooks.service !== p.thisObject) return@SafeHook
+            val announce = windowShown || pendingHide != null
+            endWindow("onWindowHidden")
+            if (announce) hideSoon("onWindowHidden")
         }))
-    }
-
-    private var windowShown = false
-
-    private val main = android.os.Handler(android.os.Looper.getMainLooper())
-    private var pendingHide: Runnable? = null
-
-    /** 键盘开始收起：在收起动画开始时就提示，同一次收起只读一次 */
-    private fun onHiding(from: String) {
-        L.i("键盘开始收起（$from）")
-        FullscreenMode.onWindowHidden()
-        ReaderControl.hidden()
-        EditOptions.onKeyboardHidden()
-        EditActions.onWindowHidden()
-        ClipboardNav.onKeyboardHidden()
-        Speaker.stop()
-        KeyboardOps.resetVoice()
-        KeyboardState.onHidden()
-        TatansBridge.onHidden()
-    }
-
-    /**
-     * 稍等一下再读：系统收起又马上重新弹出（换输入框）时，期间会来“显示键盘”，就取消。
-     */
-    private fun hideSoon(from: String) {
-        if (!windowShown) return
-        pendingHide?.let { main.removeCallbacks(it) }
-        val r = Runnable {
-            pendingHide = null
-            onHiding(from)
+        for ((name, args) in listOf("onFinishInputView" to arrayOf<Class<*>>(Boolean::class.javaPrimitiveType!!),
+            "onFinishInput" to emptyArray<Class<*>>())) {
+            // Xposed 需要 hook 实际声明该方法的类，包括继承的框架实现。
+            guarded("install.$name") {
+                Hooker.method(c.getMethod(name, *args).declaringClass, name, args, SafeHook(name, after = { p ->
+                    if (ViewA11yHooks.service === p.thisObject && windowShown) reviewFinish(name)
+                }))
+            }
         }
-        pendingHide = r
-        main.postDelayed(r, 80)
+    }
+
+    internal var windowShown = false
+        private set
+    @Volatile internal var generation = 0L
+        private set
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private val sessionTasks = android.os.Handler(android.os.Looper.getMainLooper())
+    private var pendingHide: Runnable? = null
+    private var pendingFinish: Runnable? = null
+
+    internal inline fun guarded(label: String, action: () -> Unit) {
+        try { action() } catch (t: Throwable) { L.hookError(label, t) }
+    }
+
+    internal fun later(ms: Long, label: String, action: () -> Unit) {
+        val session = generation
+        sessionTasks.postDelayed({
+            if (windowShown && generation == session) guarded(label, action)
+        }, ms)
+    }
+
+    private fun actualWindowVisible(): Boolean = try {
+        val service = ViewA11yHooks.service
+        val decor = service?.window?.window?.peekDecorView()
+        service != null && service.isInputViewShown && decor?.isAttachedToWindow == true &&
+            decor.windowVisibility == android.view.View.VISIBLE &&
+            (service.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).isInteractive &&
+            !(service.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked
+    } catch (t: Throwable) {
+        L.hookError("ServiceHooks.windowVisible", t)
+        false
+    }
+
+    internal fun allowsPassThrough() = windowShown && actualWindowVisible()
+
+    private fun beginWindow() {
+        cancelHide("显示")
+        cancelFinish()
+        if (!windowShown) generation++
+        windowShown = true
+        guarded("ReaderControl.shown") { ReaderControl.shown() }
+        guarded("TatansBridge.onShown") { TatansBridge.onShown() }
+    }
+
+    internal fun endWindow(why: String) {
+        generation++
+        windowShown = false
+        guarded("cancelSessionTasks") { sessionTasks.removeCallbacksAndMessages(null) }
+        guarded("cancelHide") { cancelHide(why) }
+        guarded("cancelFinish") { cancelFinish() }
+        guarded("ReaderControl.hidden") { ReaderControl.hidden() }
+        guarded("TatansBridge.onHidden") { TatansBridge.onHidden() }
+        guarded("FullscreenMode.onWindowHidden") { FullscreenMode.onWindowHidden() }
+        guarded("EditOptions.onKeyboardHidden") { EditOptions.onKeyboardHidden() }
+        guarded("EditActions.onWindowHidden") { EditActions.onWindowHidden() }
+        guarded("ClipboardNav.onKeyboardHidden") { ClipboardNav.onKeyboardHidden() }
+        guarded("Speaker.stop") { Speaker.stop() }
+        guarded("KeyboardOps.resetVoice") { KeyboardOps.resetVoice() }
+        guarded("Voice.onInputEnd") { Voice.onInputEnd() }
+        guarded("Candidates.reset") { Candidates.reset(why) }
+        guarded("VirtualKeys.reset") { VirtualKeys.reset() }
+        guarded("EditPanel.close") { EditPanel.close() }
+    }
+
+    private fun cancelFinish() {
+        pendingFinish?.let(main::removeCallbacks)
+        pendingFinish = null
+    }
+
+    private fun reviewFinish(from: String) {
+        cancelFinish()
+        val session = generation
+        pendingFinish = Runnable {
+            pendingFinish = null
+            if (session == generation && windowShown) guarded(from) { endWindow(from) }
+        }.also { main.postDelayed(it, 120) }
+    }
+
+    private fun hideSoon(from: String) {
+        cancelHide(from)
+        pendingHide = Runnable {
+            pendingHide = null
+            guarded(from) { KeyboardState.onHidden() }
+        }.also { main.postDelayed(it, 80) }
     }
 
     private fun cancelHide(from: String) {
@@ -161,22 +206,27 @@ object ServiceHooks {
         L.i("取消收起提示（$from）")
     }
 
-    /**
-     * 豆包自己收起（右上角按钮）走 requestHideSelf，立即读。
-     * 返回键、滚动屏幕是应用这边先做收起动画，豆包最早收到的是 updateEditorToolType（动画开始时），
-     * 弹出键盘时也会先来这个，但紧跟着就是 showSoftInput，所以等 80 毫秒看有没有“显示键盘”。
-     */
+    private fun hideRequested(from: String) {
+        if (!windowShown) return
+        endWindow(from)
+        hideSoon(from)
+    }
+
+    /** 明确的隐藏请求立即恢复读屏。updateEditorToolType 只能作为朗读提示。 */
     private fun installHideHooks(cl: ClassLoader) {
         val ims = android.inputmethodservice.InputMethodService::class.java
-        Hooker.byName(ims, "requestHideSelf", SafeHook("requestHideSelf", before = { _ -> if (windowShown) onHiding("requestHideSelf") }))
-        Hooker.byName(ims, "hideWindow", SafeHook("hideWindow", before = { _ -> hideSoon("hideWindow") }))
+        for (name in listOf("requestHideSelf", "hideWindow")) {
+            Hooker.byName(ims, name, SafeHook(name, before = { p ->
+                if (ViewA11yHooks.service === p.thisObject) hideRequested(name)
+            }))
+        }
         val impl = Hooker.findClassQuiet("android.inputmethodservice.InputMethodService\$InputMethodImpl", cl) ?: return
         fun has(n: String) = impl.declaredMethods.any { it.name == n }
         for (n in listOf("hideSoftInput", "hideSoftInputWithToken")) {
-            if (has(n)) Hooker.byName(impl, n, SafeHook(n, before = { _ -> hideSoon(n) }))
+            if (has(n)) Hooker.byName(impl, n, SafeHook(n, before = { _ -> hideRequested(n) }))
         }
         if (has("updateEditorToolType")) Hooker.byName(impl, "updateEditorToolType",
-            SafeHook("updateEditorToolType", before = { _ -> hideSoon("updateEditorToolType") }))
+            SafeHook("updateEditorToolType", before = { _ -> if (windowShown) hideSoon("updateEditorToolType") }))
         for (n in listOf("showSoftInput", "showSoftInputWithToken")) {
             if (has(n)) Hooker.byName(impl, n, SafeHook(n, before = { _ -> cancelHide(n) }))
         }
@@ -199,15 +249,16 @@ object ServiceHooks {
         TatansBridge.init(ctx)
         val screen = object : BroadcastReceiver() {
             override fun onReceive(c: Context, i: Intent) {
-                if (i.action == Intent.ACTION_SCREEN_OFF) {
-                    ReaderControl.hidden()
-                    TatansBridge.onHidden()
-                    FullscreenMode.shutdown(); EditOptions.onKeyboardHidden(); Speaker.stop()
+                guarded("ServiceHooks.screen") {
+                    when (i.action) {
+                        Intent.ACTION_SCREEN_OFF, Intent.ACTION_CLOSE_SYSTEM_DIALOGS -> endWindow(i.action.orEmpty())
+                    }
                 }
             }
         }
-        if (Build.VERSION.SDK_INT >= 33) ctx.registerReceiver(screen, IntentFilter(Intent.ACTION_SCREEN_OFF), Context.RECEIVER_NOT_EXPORTED)
-        else ctx.registerReceiver(screen, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        val filter = IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_CLOSE_SYSTEM_DIALOGS) }
+        if (Build.VERSION.SDK_INT >= 33) ctx.registerReceiver(screen, filter, Context.RECEIVER_NOT_EXPORTED)
+        else ctx.registerReceiver(screen, filter)
         L.i("模块初始化完成。${versionInfo(ctx)}。${A11yState.describe()}。${Hooker.summary()}。设置：${Config.summary()}")
         if (Config.b("traceAllJni")) JniHooks.installTraceAll()
         registerReceiver(ctx)

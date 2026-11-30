@@ -114,9 +114,12 @@ class GestureLayer(ctx: Context) : View(ctx) {
     private val slop: Float
         get() = 16f * density * when (sensitivity) {
             0 -> 1.45f
-            2 -> 0.55f
+            2 -> 0.72f
             else -> 1f
         }
+
+    /** 判“单指单击是否仍停在原地”的容差：给极速灵敏度保底 14dp，避免正常点按轻微手抖漏判 */
+    private val tapSlop: Float get() = maxOf(slop, 14f * density)
 
     /** 按下不动、抬手就算单击：手指按住的时长放得很宽，慢慢点也算，只要没划走 */
     private val tapMaxMs = 1000L
@@ -518,7 +521,7 @@ class GestureLayer(ctx: Context) : View(ctx) {
                             val dx = ev.x - downX
                             val dy = ev.y - downY
                             val quick = ev.eventTime - downAt <= tapMaxMs
-                            val still = kotlin.math.abs(dx) <= slop && kotlin.math.abs(dy) <= slop
+                            val still = kotlin.math.abs(dx) <= tapSlop && kotlin.math.abs(dy) <= tapSlop
                             if (quick && still) {
                                 onSingleTap(ev.x, ev.y, ev.eventTime)
                             } else if (!still) {
@@ -711,8 +714,8 @@ class GestureLayer(ctx: Context) : View(ctx) {
                 if (!hoverInside) return false
                 val wasFired = hoverFired
                 val moved = hoverMoved ||
-                    kotlin.math.abs(ev.x - hoverX) > slop ||
-                    kotlin.math.abs(ev.y - hoverY) > slop
+                    kotlin.math.abs(ev.x - hoverX) > tapSlop ||
+                    kotlin.math.abs(ev.y - hoverY) > tapSlop
                 val insideAtExit = ev.y <= height
                 val at = ev.eventTime
                 hoverInside = false
@@ -834,8 +837,16 @@ class GestureLayer(ctx: Context) : View(ctx) {
             // 否则上下滑切选项完全没声，用户不知道切到哪一项了
             val navOption = action == ConfigSpec.ACT_PREV_OPTION ||
                 action == ConfigSpec.ACT_NEXT_OPTION || action == ConfigSpec.ACT_RUN_OPTION
-            if (!Config.b("fsSpeakAction") && !navOption) Speaker.mute(500)
             val effectiveAction = if (action == ConfigSpec.ACT_RUN_OPTION) EditOptions.currentAction else action
+            val readOnlyAction = effectiveAction == ConfigSpec.ACT_READ_EDITOR ||
+                effectiveAction == ConfigSpec.ACT_READ_LINE ||
+                effectiveAction == ConfigSpec.ACT_READ_ALL ||
+                effectiveAction == ConfigSpec.ACT_READ_SELECTION ||
+                effectiveAction == ConfigSpec.ACT_CHAR_COUNT ||
+                effectiveAction == ConfigSpec.ACT_HINT ||
+                effectiveAction == ConfigSpec.ACT_PREV_CLIPBOARD ||
+                effectiveAction == ConfigSpec.ACT_NEXT_CLIPBOARD
+            if (!Config.b("fsSpeakAction") && !navOption && !readOnlyAction) Speaker.mute(500)
             val ok = try {
                 GestureMap.run(action)
             } catch (t: Throwable) {

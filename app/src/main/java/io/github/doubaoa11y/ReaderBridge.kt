@@ -45,9 +45,7 @@ object ReaderBridge {
     private var remote: IBinder? = null
     private var binding = false
     private var bound = false
-    private var pendingRect: Rect? = null
-    private var pendingSuppress = false
-    private var lastApplied: Rect? = null
+    private var requestGeneration = 0L
     @Volatile
     private var lastSuppressed = false
     private var waitLatch: CountDownLatch? = null
@@ -80,41 +78,20 @@ object ReaderBridge {
 
     private val conn = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            val ctx: Context?
-            val rectToSend: Rect?
-            val suppressToSend: Boolean
-            val latch: CountDownLatch?
             synchronized(lock) {
-                ctx = appCtx
+                if (!binding && !bound) return
                 remote = service
                 binding = false
-                rectToSend = pendingRect?.let { Rect(it) }
-                suppressToSend = pendingSuppress
-                latch = waitLatch
+                if (service != null) transactSetImeConnection(service)
+                waitLatch?.countDown()
                 waitLatch = null
             }
-            if (service != null) {
-                transactSetImeConnection(service)
-                if (rectToSend != null) {
-                    val ok = applyTatansState(ctx, service, rectToSend, suppressToSend)
-                    if (ok) {
-                        synchronized(lock) {
-                            if (remote === service) {
-                                lastApplied = Rect(rectToSend)
-                                lastSuppressed = suppressToSend
-                            }
-                        }
-                    }
-                }
-            }
-            latch?.countDown()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             val latch: CountDownLatch?
             synchronized(lock) {
                 remote = null
-                lastApplied = null
                 lastSuppressed = false
                 latch = waitLatch
                 waitLatch = null
@@ -132,7 +109,6 @@ object ReaderBridge {
                 binding = false
                 wasBound = bound
                 bound = false
-                lastApplied = null
                 lastSuppressed = false
                 latch = waitLatch
                 waitLatch = null
@@ -155,159 +131,56 @@ object ReaderBridge {
         suppress: Boolean = false,
     ): Bundle {
         val c = ctx.applicationContext ?: ctx
+        fun result(bound: Boolean, applied: Boolean) = Bundle().apply {
+            putBoolean("bound", bound)
+            putBoolean("connected", applied)
+            putBoolean("applied", applied)
+            putBoolean("suppressed", applied && suppress)
+        }
+        val session: Long
+        val latch: CountDownLatch?
         synchronized(lock) {
+            session = ++requestGeneration
             appCtx = c
             trackTokenLocked(token)
-        }
-
-        if (disconnect) {
-            val b: IBinder?
-            val wasBound: Boolean
-            val wasSuppressed: Boolean
-            val latch: CountDownLatch?
-            synchronized(lock) {
-                b = remote
-                remote = null
+            if (disconnect) {
+                val b = remote
+                if (b != null && !applyTatansState(c, b, Rect(), false)) return result(bound, false)
+                if (bound) runCatching { c.unbindService(conn) }
                 binding = false
-                wasBound = bound
                 bound = false
-                wasSuppressed = lastSuppressed
-                pendingRect = null
-                pendingSuppress = false
-                lastApplied = null
+                remote = null
                 lastSuppressed = false
-                latch = waitLatch
+                waitLatch?.countDown()
                 waitLatch = null
                 unlinkTokenLocked()
+                return result(false, true)
             }
-            latch?.countDown()
-            if (b != null) {
-                if (wasSuppressed) resetTatansSuppression(b)
-                transactPassThrough(b, Rect())
-            }
-            if (wasBound) {
-                try {
-                    c.unbindService(conn)
-                } catch (_: Throwable) {
-                }
-            }
-            return Bundle().apply {
-                putBoolean("bound", false)
-                putBoolean("connected", false)
-                putBoolean("applied", true)
-                putBoolean("suppressed", false)
-            }
-        }
-
-        val currentRemote: IBinder?
-        var needBind = false
-        var latch: CountDownLatch? = null
-        synchronized(lock) {
-            pendingRect = Rect(rect)
-            pendingSuppress = suppress
-            currentRemote = remote
-            if (currentRemote == null) {
-                if (!binding) {
-                    binding = true
-                    needBind = true
-                    waitLatch = CountDownLatch(1)
-                }
-                latch = waitLatch
-            }
-        }
-
-        if (currentRemote != null) {
-            val ok = applyTatansState(c, currentRemote, rect, suppress)
-            synchronized(lock) {
-                if (remote === currentRemote) {
-                    if (ok) {
-                        lastApplied = Rect(rect)
-                        lastSuppressed = suppress
-                    } else {
-                        remote = null
-                        lastApplied = null
-                        lastSuppressed = false
-                    }
-                }
-            }
-            return Bundle().apply {
-                putBoolean("bound", ok)
-                putBoolean("connected", ok)
-                putBoolean("applied", ok)
-                putBoolean("suppressed", ok && suppress)
-            }
-        }
-
-        if (needBind) {
-            val ok = try {
-                c.bindService(Intent(TATANS_ACTION).setPackage(TATANS_PKG), conn, Context.BIND_AUTO_CREATE)
-            } catch (_: Throwable) {
-                false
-            }
-            if (!ok) {
-                val failLatch: CountDownLatch?
-                synchronized(lock) {
+            if (!bound && remote == null) {
+                binding = true
+                waitLatch = CountDownLatch(1)
+                bound = try {
+                    c.bindService(Intent(TATANS_ACTION).setPackage(TATANS_PKG), conn, Context.BIND_AUTO_CREATE)
+                } catch (_: Throwable) { false }
+                if (!bound) {
                     binding = false
-                    bound = false
-                    failLatch = waitLatch
                     waitLatch = null
-                }
-                failLatch?.countDown()
-                try {
-                    c.unbindService(conn)
-                } catch (_: Throwable) {
-                }
-                return Bundle().apply {
-                    putBoolean("bound", false)
-                    putBoolean("connected", false)
-                    putBoolean("applied", false)
-                    putBoolean("suppressed", false)
+                    return result(false, false)
                 }
             }
-            synchronized(lock) { bound = true }
+            latch = if (remote == null) waitLatch else null
         }
-
-        if (latch != null && Looper.myLooper() != Looper.getMainLooper()) {
-            try {
-                latch.await(250, TimeUnit.MILLISECONDS)
-            } catch (_: InterruptedException) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            try { latch?.await(250, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
             }
         }
-
-        val afterRemote: IBinder?
-        val alreadyApplied: Boolean
         synchronized(lock) {
-            afterRemote = remote
-            alreadyApplied = afterRemote != null && lastApplied == rect && lastSuppressed == suppress
-        }
-        if (alreadyApplied) {
-            return Bundle().apply {
-                putBoolean("bound", true)
-                putBoolean("connected", true)
-                putBoolean("applied", true)
-                putBoolean("suppressed", suppress)
-            }
-        }
-        if (afterRemote != null) {
-            val ok = applyTatansState(c, afterRemote, rect, suppress)
-            synchronized(lock) {
-                if (remote === afterRemote && ok) {
-                    lastApplied = Rect(rect)
-                    lastSuppressed = suppress
-                }
-            }
-            return Bundle().apply {
-                putBoolean("bound", true)
-                putBoolean("connected", ok)
-                putBoolean("applied", ok)
-                putBoolean("suppressed", ok && suppress)
-            }
-        }
-        return Bundle().apply {
-            putBoolean("bound", true)
-            putBoolean("connected", false)
-            putBoolean("applied", false)
-            putBoolean("suppressed", false)
+            val b = remote ?: return result(bound, false)
+            if (session != requestGeneration) return result(bound, false)
+            val applied = applyTatansState(c, b, rect, suppress)
+            if (applied) lastSuppressed = suppress
+            return result(bound, applied)
         }
     }
 
@@ -375,14 +248,14 @@ object ReaderBridge {
         }
         // 面板打开或撤掉穿透时：先撤穿透、再退出全屏抑制态、再补撤一次，避免天坦仍停留在全屏透传模式
         val ok1 = transactPassThrough(b, rect)
-        if (lastSuppressed || rect.isEmpty) resetTatansSuppression(b)
+        val reset = !(lastSuppressed || rect.isEmpty) || resetTatansSuppression(b)
         val ok2 = if (rect.isEmpty) transactPassThrough(b, rect) else ok1
-        return ok1 && ok2
+        return ok1 && reset && ok2
     }
 
-    private fun resetTatansSuppression(b: IBinder) {
-        transactPerformAction(b, ACTION_IME_COLLAPSED)
-        transactInputModeChanged(b, false)
+    private fun resetTatansSuppression(b: IBinder): Boolean {
+        val collapsed = transactPerformAction(b, ACTION_IME_COLLAPSED)
+        return transactInputModeChanged(b, false) && collapsed
     }
 
     @Suppress("DEPRECATION")
@@ -405,7 +278,7 @@ object ReaderBridge {
             data.writeInterfaceToken(TATANS_DESCRIPTOR)
             data.writeStrongBinder(b)
             data.writeStrongBinder(imeConnBinder)
-            b.transact(TX_SET_IME_CONNECTION, data, reply, 0)
+            if (!b.transact(TX_SET_IME_CONNECTION, data, reply, 0)) return false
             reply.readException()
             true
         } catch (_: Throwable) {
@@ -424,7 +297,7 @@ object ReaderBridge {
             data.writeStrongBinder(b)
             data.writeInt(action)
             data.writeString("")
-            b.transact(TX_PERFORM_ACTION, data, reply, 0)
+            if (!b.transact(TX_PERFORM_ACTION, data, reply, 0)) return false
             reply.readException()
             true
         } catch (_: Throwable) {
@@ -442,7 +315,7 @@ object ReaderBridge {
             data.writeInterfaceToken(TATANS_DESCRIPTOR)
             data.writeStrongBinder(b)
             data.writeInt(if (fullScreen) 1 else 0)
-            b.transact(TX_ON_INPUT_MODE_CHANGED, data, reply, 0)
+            if (!b.transact(TX_ON_INPUT_MODE_CHANGED, data, reply, 0)) return false
             reply.readException()
             true
         } catch (_: Throwable) {
@@ -467,7 +340,7 @@ object ReaderBridge {
             data.writeInt(top)
             data.writeInt(right)
             data.writeInt(bottom)
-            b.transact(TX_SET_PASS_THROUGH, data, reply, 0)
+            if (!b.transact(TX_SET_PASS_THROUGH, data, reply, 0)) return false
             reply.readException()
             true
         } catch (_: Throwable) {
@@ -492,29 +365,20 @@ internal object ReaderControlTransport {
     private const val DIANMING_KEY_CLOSED = "TouchExplorationClosed"
     val CONTROL_PACKAGES = setOf("com.bjbyhd.voiceback", "com.bjbyhd.screenreader", DIANMING)
 
-    private data class DmRequest(val on: Boolean, val imeWindowOnly: Boolean)
-
+    private const val DM_LEGACY = -1
     private val dmLock = Any()
     private var dmRemote: IBinder? = null
     private var dmBinding = false
-    private var dmPending: DmRequest? = null
     private var dmLatch: CountDownLatch? = null
 
     private val dmConn = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            val req: DmRequest?
-            val latch: CountDownLatch?
             synchronized(dmLock) {
                 dmRemote = service
                 dmBinding = false
-                req = dmPending
-                latch = dmLatch
+                dmLatch?.countDown()
                 dmLatch = null
             }
-            if (service != null && req != null) {
-                applyDianmingRequest(service, req)
-            }
-            latch?.countDown()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -542,9 +406,7 @@ internal object ReaderControlTransport {
     fun send(c: Context, pkg: String, on: Boolean, imeWindowOnly: Boolean = false) {
         require(pkg in CONTROL_PACKAGES) { "不支持的读屏包名" }
         if (pkg == DIANMING) {
-            if (!sendDianmingBinder(c, on, imeWindowOnly)) {
-                startDianmingLegacy(c, on)
-            }
+            sendDianming(c, on, imeWindowOnly)
         } else {
             c.sendBroadcast(
                 Intent("com.bjbyhd.action.TOUCH_EXPLORATION")
@@ -560,75 +422,76 @@ internal object ReaderControlTransport {
      * - 半屏模式（imeWindowOnly=true）：调用 ISpeakService tx=53 仅穿透 TYPE_INPUT_METHOD 键盘窗口，
      *   键盘上方的 App 界面保留点明正常触摸浏览；
      * - 全屏模式（imeWindowOnly=false）：调用 tx=23 ("TouchExplorationClosed", true) 整屏穿透；
-     * - 恢复（on=true）：同时清除 tx=53 与 tx=23，确保即使输入法窗口已消失也能彻底恢复穿透区。
+     * - 恢复（on=true）：按已启用的通道清除穿透，旧版无通道记录时同时复核两者。
      */
-    private fun sendDianmingBinder(c: Context, on: Boolean, imeWindowOnly: Boolean): Boolean {
-        val req = DmRequest(on = on, imeWindowOnly = imeWindowOnly && android.os.Build.VERSION.SDK_INT >= 30)
-        val current: IBinder?
-        var needBind = false
-        var latch: CountDownLatch? = null
+    private fun sendDianming(c: Context, on: Boolean, imeWindowOnly: Boolean) {
+        // 在执行请求的进程保存通道。进程重启后仍需按原通道恢复。
+        val prefs = c.getSharedPreferences("dm_transport", Context.MODE_PRIVATE)
+        val binder = dianmingBinder(c)
         synchronized(dmLock) {
-            dmPending = req
-            current = dmRemote
-            if (current == null) {
-                if (!dmBinding) {
-                    dmBinding = true
-                    needBind = true
-                    dmLatch = CountDownLatch(1)
+            val previous = prefs.getInt("channel", 0)
+            if (on && previous == DM_LEGACY) {
+                startDianmingLegacy(c, true)
+            } else if (on) {
+                checkNotNull(binder) { "点明绑定未完成" }
+                val half = previous == DIANMING_TX_IME_PASSTHROUGH
+                val full = previous == DIANMING_TX_SET_BOOL
+                // 旧版恢复记录没有通道信息，两个通道都要确认。
+                val halfCleared = full || transactDianmingImePassthrough(binder, false)
+                val fullCleared = half || transactDianmingClosed(binder, false)
+                check(halfCleared && fullCleared) { "点明穿透通道未恢复" }
+            } else {
+                if (previous == DM_LEGACY) {
+                    if (!imeWindowOnly) {
+                        startDianmingLegacy(c, false)
+                        return
+                    }
+                    startDianmingLegacy(c, true)
                 }
-                latch = dmLatch
-            }
-        }
-        if (current != null) {
-            if (applyDianmingRequest(current, req)) return true
-            synchronized(dmLock) {
-                if (dmRemote === current) dmRemote = null
-            }
-            return false
-        }
-        if (needBind) {
-            val app = c.applicationContext ?: c
-            val intent = Intent(DIANMING_ACTION).setPackage(DIANMING)
-            val bound = try {
-                app.bindService(intent, dmConn, Context.BIND_AUTO_CREATE)
-            } catch (_: Throwable) {
-                false
-            }
-            if (!bound) {
-                val failLatch: CountDownLatch?
-                synchronized(dmLock) {
-                    dmBinding = false
-                    failLatch = dmLatch
-                    dmLatch = null
+                if (imeWindowOnly && previous == DIANMING_TX_SET_BOOL)
+                    check(binder != null && transactDianmingClosed(binder, false))
+                if (!imeWindowOnly && previous == DIANMING_TX_IME_PASSTHROUGH)
+                    check(binder != null && transactDianmingImePassthrough(binder, false))
+                val channel = when {
+                    imeWindowOnly -> {
+                        check(binder != null && transactDianmingImePassthrough(binder, true)) { "点明键盘区域穿透未生效" }
+                        DIANMING_TX_IME_PASSTHROUGH
+                    }
+                    binder != null && transactDianmingClosed(binder, true) -> DIANMING_TX_SET_BOOL
+                    else -> {
+                        check(!dmBinding && previous != DIANMING_TX_SET_BOOL) { "点明接口尚未就绪" }
+                        startDianmingLegacy(c, false)
+                        DM_LEGACY
+                    }
                 }
-                failLatch?.countDown()
-                return false
+                prefs.edit().putInt("channel", channel).commit()
+                return
             }
+            prefs.edit().remove("channel").commit()
         }
-        // 非主线程（如模块 ContentProvider 代理线程）短等绑定回调完成；主线程直接异步生效不阻塞 UI
-        if (Looper.myLooper() != Looper.getMainLooper() && latch != null) {
-            try {
-                latch.await(200, TimeUnit.MILLISECONDS)
-            } catch (_: InterruptedException) {
-            }
-        }
-        return true
     }
 
-    private fun applyDianmingRequest(b: IBinder, req: DmRequest): Boolean {
-        return if (req.on) {
-            // 恢复：先撤仅 IME 窗口穿透，再撤整屏穿透（兜底输入法窗口已消失时也能清空穿透区）
-            val ok1 = transactDianmingImePassthrough(b, false)
-            val ok2 = transactDianmingClosed(b, false)
-            ok1 || ok2
-        } else if (req.imeWindowOnly) {
-            // 半屏：先确保整屏穿透已关，再开仅 IME 窗口穿透（tx=53）
-            transactDianmingClosed(b, false)
-            transactDianmingImePassthrough(b, true)
-        } else {
-            // 全屏：整屏穿透（tx=23）
-            transactDianmingClosed(b, true)
+    // 连接回调只公布 Binder。超时或主线程不能等待时，由策略重新发起，
+    // 不缓存穿透请求，避免隐藏后绑定成功或重连时执行旧命令。
+    private fun dianmingBinder(c: Context): IBinder? {
+        val latch = synchronized(dmLock) {
+            dmRemote?.let { return it }
+            if (!dmBinding) {
+                val app = c.applicationContext ?: c
+                dmLatch = CountDownLatch(1)
+                dmBinding = try {
+                    app.bindService(Intent(DIANMING_ACTION).setPackage(DIANMING), dmConn, Context.BIND_AUTO_CREATE)
+                } catch (_: Throwable) { false }
+                if (!dmBinding) dmLatch = null
+            }
+            dmLatch
         }
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            try { latch?.await(200, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+        return synchronized(dmLock) { dmRemote }
     }
 
     private fun transactDianmingImePassthrough(b: IBinder, enable: Boolean): Boolean {

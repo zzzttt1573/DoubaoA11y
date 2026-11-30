@@ -413,11 +413,28 @@ object EditActions {
     private fun snapshot(ic: InputConnection): Snapshot? = try {
         if (!InputPrivacy.mayRead()) null
         else {
-            val et: ExtractedText? = ic.getExtractedText(ExtractedTextRequest(), 0)
+            val req = ExtractedTextRequest().apply {
+                hintMaxChars = 32768
+                hintMaxLines = 500
+            }
+            val et: ExtractedText? = ic.getExtractedText(req, 0)
             val t = et?.text?.toString()
             if (et == null || t == null) null
             else Snapshot(t, et.startOffset, et.selectionStart + et.startOffset, et.selectionEnd + et.startOffset,
                 et.startOffset == 0 && et.partialStartOffset < 0)
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** 某些编辑器 getExtractedText 返回 null 或超长溢出时，降级用光标前后局部文本拼读 */
+    private fun readSurroundingFallback(ic: InputConnection, maxEach: Int = 2000): String? = try {
+        if (!InputPrivacy.mayRead()) null
+        else {
+            val before = ic.getTextBeforeCursor(maxEach, 0)?.toString()
+            val after = ic.getTextAfterCursor(maxEach, 0)?.toString()
+            if (before == null && after == null) null
+            else (before.orEmpty() + after.orEmpty())
         }
     } catch (_: Throwable) {
         null
@@ -460,8 +477,9 @@ object EditActions {
             }
         }
         val s = cached ?: snapshot(ic) ?: run {
-            // 拿不到文本快照（罕见或密码框）：退回方向键兜底，至少光标能动
+            // 拿不到文本快照（罕见或安全控件禁止读取）：退回方向键兜底，至少光标能动并给出语音反馈
             send(if (dir < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT)
+            Speaker.speak(if (dir < 0) "向左移动" else "向右移动")
             return
         }
         val caret = s.indexOf(s.caret)
@@ -689,7 +707,8 @@ object EditActions {
     private val burstRunner = Runnable {
         val (n, t) = rapidMove.consumePending()
         if (n >= 2 && t.isNotEmpty()) {
-            L.i("极速连滑 $n 格，读屏可能漏念，模块补念最后一格「$t」")
+            val logged = if (InputPrivacy.isCurrentPassword()) "***" else t
+            L.i("极速连滑 $n 格，读屏可能漏念，模块补念最后一格「$logged」")
             Speaker.echo(t)
         }
     }
@@ -1525,7 +1544,15 @@ object EditActions {
         // 自动跟读（跳首尾之后）只在独立 TTS 下追加；屏幕阅读器播报走 HOVER_ENTER 覆盖式，避免 80ms 后掐断“行首/已到开头”
         if (quiet && Config.b("speakByReader")) return
         val ic = ic() ?: return
-        val s = snapshot(ic) ?: return
+        val s = snapshot(ic) ?: run {
+            if (!quiet) {
+                ownFeedback = true
+                Sound.play("boundary")
+                Speaker.unmute()
+                Speaker.speak("无法读取当前输入框")
+            }
+            return
+        }
         val caret = s.indexOf(s.caret)
         var a = caret
         while (a > 0 && s.text[a - 1] != '\n') a--
@@ -1541,9 +1568,16 @@ object EditActions {
 
     fun readAll() {
         val ic = ic() ?: return
-        val s = snapshot(ic) ?: return
-        val t = s.text.trim()
-        if (t.isEmpty()) return Speaker.speak("编辑框为空")
+        val raw = snapshot(ic)?.text ?: readSurroundingFallback(ic) ?: run {
+            ownFeedback = true
+            Sound.play("boundary")
+            Speaker.unmute()
+            Speaker.speak("无法读取当前输入框")
+            return
+        }
+        if (raw.isEmpty()) return Speaker.speak("编辑框为空")
+        val t = raw.trim()
+        if (t.isEmpty()) return Speaker.speak("全是空白，共 ${raw.length} 个字符")
         Speaker.speak(t)
     }
 
@@ -1841,24 +1875,86 @@ object EditActions {
         }
     }
 
-    /** 清空文本：全选再删，一次清干净 */
+    /** 清空文本：优先采用天坦同款 deleteSurroundingText(MAX_VALUE) 直清，残留时再走全选+延后删除兜底 */
     fun clearText() {
         val ic = ic() ?: return
         clearSelectionState("清空文本")
         val s = snapshot(ic)
-        if (s == null || s.text.isEmpty()) {
+        if (s != null && s.text.isEmpty()) {
+            ownFeedback = true
+            Sound.play("boundary")
+            Speaker.unmute()
             Speaker.speak("编辑框为空")
             return
         }
-        val n = s.text.length
+        val n = s?.text?.length ?: 0
+        ownFeedback = true
         TypingEcho.suppressDeleteFor()
-        ic.performContextMenuAction(android.R.id.selectAll)
-        TypingEcho.suppressingInput {
-            ic.commitText("", 1)
+        var deletedBySurrounding = false
+        try {
+            TypingEcho.suppressingInput {
+                try { ic.finishComposingText() } catch (_: Throwable) {}
+                if (s != null && s.hasSelection) {
+                    try { ic.setSelection(0, 0) } catch (_: Throwable) {}
+                }
+                val d1 = ic.deleteSurroundingText(Int.MAX_VALUE, 0)
+                val d2 = ic.deleteSurroundingText(0, Int.MAX_VALUE)
+                deletedBySurrounding = d1 && d2
+            }
+        } catch (t: Throwable) {
+            L.hookError("EditActions.clearText.surrounding", t)
         }
+        val generation = selectionGeneration
+        postEdit(ic, generation, 45) {
+            val after = snapshot(ic)
+            val stillHasText = after != null && after.text.isNotEmpty()
+            if (!stillHasText && (after != null || deletedBySurrounding)) {
+                finishClearSuccess(n)
+                return@postEdit
+            }
+            // 兜底：部分自定义框不支持 deleteSurroundingText(MAX_VALUE)，改用全选后延后删除
+            TypingEcho.suppressDeleteFor()
+            val selOk = try {
+                ic.performContextMenuAction(android.R.id.selectAll)
+            } catch (_: Throwable) {
+                false
+            }
+            if (!selOk && after != null && after.text.isNotEmpty()) {
+                try { ic.setSelection(after.offset, after.offset + after.text.length) } catch (_: Throwable) {}
+            }
+            postEdit(ic, generation, 45) {
+                TypingEcho.suppressDeleteFor()
+                TypingEcho.suppressingInput {
+                    try { ic.commitText("", 1) } catch (_: Throwable) {}
+                }
+                postEdit(ic, generation, 45) {
+                    val after2 = snapshot(ic)
+                    if (after2 == null || after2.text.isEmpty()) {
+                        finishClearSuccess(n)
+                    } else {
+                        TypingEcho.suppressDeleteFor()
+                        send(KeyEvent.KEYCODE_DEL)
+                        postEdit(ic, generation, 50) {
+                            val after3 = snapshot(ic)
+                            if (after3 == null || after3.text.isEmpty()) {
+                                finishClearSuccess(n)
+                            } else {
+                                Sound.play("boundary")
+                                Speaker.unmute()
+                                Speaker.speak("当前编辑框不支持清空")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun finishClearSuccess(count: Int) {
+        Sound.play("gesture")
         speechGate.markSkipNext(SystemClock.uptimeMillis())
         val d = textChangeDelayMs()
-        scheduleAfterSelection(GestureSpeechFormat.cleared(n), afterSelMs = d, fallbackMs = SelectionOverrideTiming.fallbackMs(d))
+        scheduleAfterSelection(GestureSpeechFormat.cleared(count), afterSelMs = d, fallbackMs = SelectionOverrideTiming.fallbackMs(d))
         // 清空了：编辑菜单回到“粘贴 / 收起键盘”，默认停在粘贴
         main.postDelayed({ EditOptions.refresh("清空文本") }, 140)
     }
@@ -1866,7 +1962,10 @@ object EditActions {
     /** 字符统计 */
     fun charCount() {
         val ic = ic() ?: return
-        val s = snapshot(ic) ?: return
+        val s = snapshot(ic) ?: run {
+            Speaker.speak(if (InputPrivacy.isCurrentPassword()) "当前密码框不支持统计字数" else "无法读取当前输入框")
+            return
+        }
         if (!s.complete) {
             Speaker.speak("仅取得部分文本，无法统计全文")
             return
@@ -1944,10 +2043,26 @@ object EditActions {
             afterSelMs = delay,
             fallbackMs = SelectionOverrideTiming.fallbackMs(delay),
         ) {
-            val s = snapshot(ic)
-            val selected = if (s != null && s.hasSelection) kotlin.math.abs(s.end - s.start) else 0
+            var s = snapshot(ic)
+            var selected = if (s != null && s.hasSelection) kotlin.math.abs(s.end - s.start) else 0
             val total = before?.text?.length ?: (s?.text?.length ?: 0)
-            val really = s != null && s.hasSelection && selected > 0
+            var really = s != null && s.hasSelection && selected > 0
+            // 兜底：部分编辑器不支持 performContextMenuAction(selectAll)，改用 setSelection(0, len)
+            if (!really && !ok) {
+                val target = s ?: before
+                if (target != null && target.text.isNotEmpty()) {
+                    val setOk = try {
+                        ic.setSelection(target.offset, target.offset + target.text.length)
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if (setOk) {
+                        s = snapshot(ic) ?: target
+                        selected = if (s.hasSelection) kotlin.math.abs(s.end - s.start) else target.text.length
+                        really = selected > 0
+                    }
+                }
+            }
             if (really || ok) {
                 selecting = true
                 anchor = if (s != null) s.offset + s.indexOf(minOf(s.start, s.end)) else 0
@@ -2055,6 +2170,9 @@ object EditActions {
         val ic = ic() ?: return
         val s = snapshot(ic)
         if (s != null && s.text.isEmpty()) {
+            ownFeedback = true
+            Sound.play("boundary")
+            Speaker.unmute()
             Speaker.speak("编辑框为空")
             return
         }
@@ -2066,9 +2184,13 @@ object EditActions {
             )
         } ?: ""
         if (s != null && selected.isEmpty()) {
+            ownFeedback = true
+            Sound.play("boundary")
+            Speaker.unmute()
             Speaker.speak("没有选中的文字")
             return
         }
+        ownFeedback = true
         TypingEcho.suppressDeleteFor()
         val ok = try {
             ic.performContextMenuAction(android.R.id.cut)
@@ -2086,7 +2208,12 @@ object EditActions {
             val cutDone = ok || after != before
             if (cutDone) {
                 finishSelection()
+                if (EditOptions.isSelecting) EditOptions.selectionEnded()
+                Sound.play("gesture")
                 main.postDelayed({ EditOptions.refresh("剪切") }, 140)
+            } else {
+                Sound.play("boundary")
+                Speaker.unmute()
             }
             val label = plainLabel(selected)
             Speaker.speak(
@@ -2107,6 +2234,7 @@ object EditActions {
     fun paste() {
         val ic = ic() ?: return
         val before = snapshot(ic)?.text ?: ""
+        val clip = clipboardText()
         val ok = try {
             ic.performContextMenuAction(android.R.id.paste)
         } catch (t: Throwable) {
@@ -2116,22 +2244,29 @@ object EditActions {
         // 粘贴到底成没成，看编辑框里的字有没有变——
         // 有的编辑框（豆包的聊天输入框、Flutter 应用）返回 false，其实已经粘进去了，
         // 老版本照着返回值读“当前编辑框不支持”，用户明明看到字进来了（Bug6）。
-        checkPaste(ic, before, ok, 0)
+        checkPaste(ic, before, clip, ok, 0, fallbackTried = false)
     }
 
-    private fun checkPaste(ic: InputConnection, before: String, ok: Boolean, round: Int) {
+    private fun checkPaste(
+        ic: InputConnection,
+        before: String,
+        clip: String?,
+        ok: Boolean,
+        round: Int,
+        fallbackTried: Boolean,
+    ) {
         main.postDelayed({
             val after = snapshot(ic)
             val now = after?.text ?: before
             val changed = after != null && now != before
-            if (changed || ok) {
+            if (changed || (ok && !clip.isNullOrEmpty())) {
                 val inserted = EchoTextChange.between(before, now).inserted
                 val sel = try {
                     ic.getSelectedText(0)?.toString()
                 } catch (_: Throwable) {
                     null
                 }
-                val raw = inserted.ifEmpty { sel.orEmpty() }
+                val raw = inserted.ifEmpty { sel.orEmpty().ifEmpty { clip.orEmpty() } }
                 val label = plainLabel(raw)
                 // 读屏模式下读屏对“整段文字被替换”这件事经常一声不吭（用户反馈粘贴没播报），
                 // 所以粘贴结果一律由模块自己发一条播报（仍然是读屏念，内容由模块给）
@@ -2142,12 +2277,32 @@ object EditActions {
                 EditOptions.refresh("粘贴成功")
                 return@postDelayed
             }
-            // 慢一点的编辑框再等一次
-            if (round < 2) {
-                checkPaste(ic, before, ok, round + 1)
+            if (ok && clip.isNullOrEmpty() && after != null) {
+                Sound.play("boundary")
+                Speaker.unmute()
+                Speaker.speak("剪贴板为空")
                 return@postDelayed
             }
-            Speaker.speak("当前编辑框不支持粘贴")
+            // 慢一点的编辑框再等一次
+            if (round < 2) {
+                checkPaste(ic, before, clip, ok, round + 1, fallbackTried)
+                return@postDelayed
+            }
+            // 兜底：部分 WebView/Compose 编辑器不支持 performContextMenuAction(paste)，剪贴板有文本时直接 commitText
+            if (!fallbackTried && !clip.isNullOrEmpty()) {
+                var committed = false
+                try {
+                    TypingEcho.suppressingInput { committed = ic.commitText(clip, 1) }
+                } catch (_: Throwable) {
+                }
+                if (committed) {
+                    checkPaste(ic, before, clip, ok = true, round = 2, fallbackTried = true)
+                    return@postDelayed
+                }
+            }
+            Sound.play("boundary")
+            Speaker.unmute()
+            Speaker.speak(if (clip.isNullOrEmpty()) "剪贴板为空" else "当前编辑框不支持粘贴")
             L.w("粘贴没生效：编辑框文字没变化，返回值=$ok")
         }, if (round == 0) 55L else 260L)
     }

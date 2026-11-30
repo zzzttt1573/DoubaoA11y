@@ -12,21 +12,22 @@ class ReaderControlPolicy {
     data class Conditions(
         val pkg: String,
         val fullscreen: Boolean,
-        val awake: Boolean,
+        val windowEligible: Boolean,
         val recording: Boolean,
         val doubleTap: Boolean,
         val panelOpen: Boolean,
         val explorationOn: Boolean,
     ) {
-        // 实际挂载的全屏已校验键盘可见性，显示回调无需再次作为门槛。
         val wantsPause: Boolean
-            get() = fullscreen && awake && recording && !doubleTap && !panelOpen && pkg in packages
+            get() = fullscreen && windowEligible && recording && !doubleTap && !panelOpen && pkg in packages
     }
 
     var owner = ""
         private set
     private var restoring = false
     private var retryAfter = 0L
+
+    fun controls(pkg: String) = owner.isNotEmpty() && owner == pkg && !restoring
 
     fun recover(pkg: String) {
         owner = pkg.takeIf { it in packages }.orEmpty()

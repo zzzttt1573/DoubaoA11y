@@ -126,7 +126,7 @@ object FullscreenMode {
         }
         attach("键盘显示")
         // 刚显示的一瞬间 isInputViewShown 可能还没翻成 true：稍等再确认一次
-        main.postDelayed({ if (wanted && !active) attach("键盘显示后重试") }, 120)
+        ServiceHooks.later(120, "FullscreenMode.attach") { if (wanted && !active) attach("键盘显示后重试") }
     }
 
     fun onWindowHidden() {
@@ -154,7 +154,7 @@ object FullscreenMode {
     internal fun keyboardShown(): Boolean {
         return try {
             val svc = ViewA11yHooks.service ?: return false
-            if (!svc.isInputViewShown) return false
+            if (!ServiceHooks.windowShown || !svc.isInputViewShown) return false
             val dv = svc.window?.window?.decorView as? ViewGroup ?: return false
             if (!dv.isShown) return false
             // 天坦的判断比“显示标志”更严一层：键盘本体要真的在屏幕上撑着。
@@ -228,7 +228,7 @@ object FullscreenMode {
             // 刚显示时窗口还没挂上去：等一下再看，别急着退出
             if (tries < 10) {
                 tries++
-                main.postDelayed({ if (wanted && layer != null) measure("等窗口挂上第 $tries 次") }, 100)
+                ServiceHooks.later(100, "FullscreenMode.measure") { if (wanted && layer != null) measure("等窗口挂上第 $tries 次") }
             } else {
                 fail("窗口一直没挂上")
                 detach("窗口一直没挂上（$why）")
@@ -239,7 +239,7 @@ object FullscreenMode {
         if (h <= 0) {
             if (tries < 8) {
                 tries++
-                main.postDelayed({ if (wanted) measure("等窗口尺寸第 $tries 次") }, 120)
+                ServiceHooks.later(120, "FullscreenMode.measure") { if (wanted) measure("等窗口尺寸第 $tries 次") }
             } else {
                 fail("等不到窗口尺寸")
                 detach("等不到窗口尺寸")
@@ -289,9 +289,9 @@ object FullscreenMode {
 
             // 重复同步区域是幂等的。
             for (ms in longArrayOf(200L, 600L, 1200L)) {
-                main.postDelayed({
+                ServiceHooks.later(ms, "FullscreenMode.pause") {
                     if (active && !TouchGuard.isPaused) TouchGuard.pause()
-                }, ms)
+                }
             }
         }
         // 请求重新算一次 insets：改完区域才会把上半屏的触摸交给输入法
@@ -445,15 +445,15 @@ object FullscreenMode {
     private fun detach(why: String) {
         val was = active
         active = false
-        EditOptions.onKeyboardHidden()
+        ServiceHooks.guarded("FullscreenMode.detach.EditOptions.onKeyboardHidden") { EditOptions.onKeyboardHidden() }
         // 键盘收起就把编辑选项轮盘复位，下次弹出从“全选”开始
-        EditOptions.reset()
+        ServiceHooks.guarded("FullscreenMode.detach.EditOptions.reset") { EditOptions.reset() }
         // 全屏触摸层（上半屏手势 + 键盘区自建触摸浏览）的状态一并清掉
-        FullscreenTouch.reset()
-        VirtualKeys.cancelExplore()
+        ServiceHooks.guarded("FullscreenMode.detach.FullscreenTouch.reset") { FullscreenTouch.reset() }
+        ServiceHooks.guarded("FullscreenMode.detach.VirtualKeys.cancelExplore") { VirtualKeys.cancelExplore() }
         unwatch()
         val l = layer
-        l?.cancelTouch()
+        ServiceHooks.guarded("FullscreenMode.detach.l.cancelTouch") { l?.cancelTouch() }
         layer = null
         if (l != null) {
             try {
