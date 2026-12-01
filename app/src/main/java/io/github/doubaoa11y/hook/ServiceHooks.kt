@@ -16,6 +16,7 @@ object ServiceHooks {
     const val CLS = "com.bytedance.android.doubaoime.ImeService"
 
     private var initialized = false
+    private var receiverRegistered = false
     internal var appContext: Context? = null
         private set
     private var editorIdentity: String? = null
@@ -29,6 +30,7 @@ object ServiceHooks {
         Hooker.method(c, "onStartInputView", arrayOf(EditorInfo::class.java, Boolean::class.javaPrimitiveType!!),
             SafeHook("onStartInputView", after = { p ->
                 if (ViewA11yHooks.service !== p.thisObject) return@SafeHook
+                ensureCommandReceiver(p.thisObject as Context)
                 cancelHide("onStartInputView")
                 cancelFinish()
                 if (!windowShown && actualWindowVisible()) beginWindow()
@@ -160,6 +162,7 @@ object ServiceHooks {
     internal fun endWindow(why: String) {
         generation++
         windowShown = false
+        FeedbackDispatcher.resetPanels()
         guarded("cancelSessionTasks") { sessionTasks.removeCallbacksAndMessages(null) }
         guarded("cancelHide") { cancelHide(why) }
         guarded("cancelFinish") { cancelFinish() }
@@ -187,7 +190,7 @@ object ServiceHooks {
         val session = generation
         pendingFinish = Runnable {
             pendingFinish = null
-            if (session == generation && windowShown) guarded(from) { endWindow(from) }
+            if (session == generation && windowShown && !actualWindowVisible()) guarded(from) { hideRequested(from) }
         }.also { main.postDelayed(it, 120) }
     }
 
@@ -195,7 +198,7 @@ object ServiceHooks {
         cancelHide(from)
         pendingHide = Runnable {
             pendingHide = null
-            guarded(from) { KeyboardState.onHidden() }
+            if (!windowShown) guarded(from) { KeyboardState.onHidden() }
         }.also { main.postDelayed(it, 80) }
     }
 
@@ -225,28 +228,43 @@ object ServiceHooks {
         for (n in listOf("hideSoftInput", "hideSoftInputWithToken")) {
             if (has(n)) Hooker.byName(impl, n, SafeHook(n, before = { _ -> hideRequested(n) }))
         }
-        if (has("updateEditorToolType")) Hooker.byName(impl, "updateEditorToolType",
-            SafeHook("updateEditorToolType", before = { _ -> if (windowShown) hideSoon("updateEditorToolType") }))
+
         for (n in listOf("showSoftInput", "showSoftInputWithToken")) {
             if (has(n)) Hooker.byName(impl, n, SafeHook(n, before = { _ -> cancelHide(n) }))
         }
     }
 
     private fun init(service: Context) {
-        if (initialized) return
-        initialized = true
         val ctx = service.applicationContext ?: service
         appContext = ctx
-        Config.load(ctx)
-        Config.pull(ctx)
-        LogStore.init(ctx)
-        Speaker.init(ctx)
-        Haptic.init(ctx)
-        ReaderControl.init(ctx)
-        Sound.init(ctx)
-        A11yState.init(ctx)
-        ClipboardNav.init(ctx)
-        TatansBridge.init(ctx)
+        ensureCommandReceiver(ctx)
+        if (initialized) return
+        guarded("Config.load") { Config.load(ctx) }
+        guarded("Config.pull") { Config.pull(ctx) }
+        guarded("LogStore.init") { LogStore.init(ctx) }
+        guarded("Speaker.init") { Speaker.init(ctx) }
+        guarded("Haptic.init") { Haptic.init(ctx) }
+        guarded("ReaderControl.init") { ReaderControl.init(ctx) }
+        guarded("Sound.init") { Sound.init(ctx) }
+        guarded("A11yState.init") { A11yState.init(ctx) }
+        guarded("ClipboardNav.init") { ClipboardNav.init(ctx) }
+        guarded("TatansBridge.init") { TatansBridge.init(ctx) }
+        guarded("ServiceHooks.screenReceiver") { registerScreenReceiver(ctx) }
+        guarded("JniHooks.traceAll") { if (Config.b("traceAllJni")) JniHooks.installTraceAll() }
+        initialized = true
+        L.i("模块初始化结束。${versionInfo(ctx)}。${A11yState.describe()}。${Hooker.summary()}。设置：${Config.summary()}")
+    }
+
+    private fun ensureCommandReceiver(service: Context) {
+        if (receiverRegistered) return
+        guarded("ServiceHooks.commandReceiver") {
+            registerReceiver(service.applicationContext ?: service)
+            receiverRegistered = true
+            L.i("设置广播已注册")
+        }
+    }
+
+    private fun registerScreenReceiver(ctx: Context) {
         val screen = object : BroadcastReceiver() {
             override fun onReceive(c: Context, i: Intent) {
                 guarded("ServiceHooks.screen") {
@@ -259,9 +277,7 @@ object ServiceHooks {
         val filter = IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_CLOSE_SYSTEM_DIALOGS) }
         if (Build.VERSION.SDK_INT >= 33) ctx.registerReceiver(screen, filter, Context.RECEIVER_NOT_EXPORTED)
         else ctx.registerReceiver(screen, filter)
-        L.i("模块初始化完成。${versionInfo(ctx)}。${A11yState.describe()}。${Hooker.summary()}。设置：${Config.summary()}")
-        if (Config.b("traceAllJni")) JniHooks.installTraceAll()
-        registerReceiver(ctx)
+
     }
 
     fun versionLine(ctx: Context): String = versionInfo(ctx)
@@ -370,14 +386,9 @@ object ServiceHooks {
                 }
             }
         }
-        try {
-            val f = IntentFilter(ConfigSpec.ACTION_CONFIG)
-            if (Build.VERSION.SDK_INT >= 33) ctx.registerReceiver(r, f, Context.RECEIVER_EXPORTED)
-            else ctx.registerReceiver(r, f)
-            L.i("设置广播已注册")
-        } catch (t: Throwable) {
-            L.e("注册设置广播失败", t)
-        }
+        val f = IntentFilter(ConfigSpec.ACTION_CONFIG)
+        if (Build.VERSION.SDK_INT >= 33) ctx.registerReceiver(r, f, Context.RECEIVER_EXPORTED)
+        else ctx.registerReceiver(r, f)
     }
 
     private fun handle(intent: Intent) {

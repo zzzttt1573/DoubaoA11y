@@ -6,6 +6,9 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Base64
 import com.android.apksig.ApkSigner
+import com.android.apksig.apk.ApkUtils
+import com.android.apksig.internal.apk.v1.V1SchemeVerifier
+import com.android.apksig.util.DataSources
 import com.android.apksig.ApkVerifier
 import com.reandroid.arsc.chunk.xml.AndroidManifestBlock
 import io.github.doubaoa11y.ConfigSpec
@@ -17,6 +20,8 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.FilterOutputStream
 import java.io.InputStream
+import java.io.RandomAccessFile
+import java.nio.ByteOrder
 import java.io.OutputStream
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
@@ -42,6 +47,11 @@ object ApkPatcher {
     private const val PROXY_FACTORY = "org.lsposed.lspatch.metaloader.LSPAppComponentFactoryStub"
     private const val EMBEDDED_VER_ENTRY = "assets/doubaoa11y_embedded_version.txt"
     private const val EMBEDDED_FP_ENTRY = "assets/doubaoa11y_embedded_fp.txt"
+
+    private const val SO_ALIGNMENT = 16384
+    // 2020-01-01 UTC 在所有本地时区均可用 DOS 时间表示。
+    private const val ZIP_TIME = 1577836800000L
+    private const val VERIFY_ERROR = "修补校验未通过，已保留当前豆包，请重试"
 
     private val LSPATCH_SO_ASSETS = listOf(
         "assets/lspatch/so/arm64-v8a/liblspatch.so",
@@ -241,6 +251,10 @@ object ApkPatcher {
         context: Context,
         onProgress: (String) -> Unit
     ): PreparedOutput {
+        if (Build.VERSION.SDK_INT < 28) {
+            PatchLog.e(context, "不支持本地修补：SDK=${Build.VERSION.SDK_INT}")
+            error("当前手机系统版本过低，不支持免 Root 一键注入")
+        }
         val st = inspect(context)
         val baseApk = st.baseApk ?: error("未检测到已安装的豆包输入法")
         if (!baseApk.isFile || !baseApk.canRead()) {
@@ -250,6 +264,7 @@ object ApkPatcher {
             error("当前豆包已被其他方式修补，请先卸载后从应用商店安装官方版豆包输入法，再进行一键修补")
         }
 
+        checkHostAbi(context, listOf(baseApk) + st.splitApks)
         onProgress("正在准备本机签名密钥…")
         val material = LocalKeystore.loadOrCreate(context)
 
@@ -273,6 +288,7 @@ object ApkPatcher {
             } else {
                 fullPatch(context, st, baseApk, slimModule, material, outDir, onProgress)
             }
+            verifyPrepared(context, out, material)
             PatchLog.i(
                 context,
                 "修补完成（耗时 ${(System.currentTimeMillis() - t0) / 1000.0}s）：" +
@@ -326,24 +342,10 @@ object ApkPatcher {
             unsignedBase.delete()
         }
 
-        val signedSplits = mutableListOf<File>()
-        for ((idx, split) in st.splitApks.withIndex()) {
-            onProgress("正在签名分包 (${idx + 1}/${st.splitApks.size})…")
-            val unsignedSplit = File(outDir, "split_${idx}_unsigned.apk")
-            val signedSplit = File(outDir, "split_$idx.apk")
-            try {
-                stripSignatureAndAlign(split, unsignedSplit)
-                signApk(unsignedSplit, signedSplit, material)
-                signedSplits.add(signedSplit)
-            } finally {
-                unsignedSplit.delete()
-            }
-        }
-
         val prepared = PreparedOutput(
             dir = outDir,
             baseApk = signedBase,
-            splitApks = signedSplits,
+            splitApks = patchSplits(st.splitApks, outDir, material, onProgress),
             isHotUpdate = false,
             doubaoVersionCode = st.versionCode,
             doubaoVersionName = st.versionName,
@@ -376,10 +378,11 @@ object ApkPatcher {
                 var fixedManifestBytes: ByteArray? = null
                 val cfgEntry = zf.getEntry(CONFIG_PATH)
                 val originEntry = zf.getEntry(ORIGIN_APK_PATH)
-                if (cfgEntry != null && originEntry != null) {
+                if (cfgEntry != null) {
                     val cfgJson = JSONObject(zf.getInputStream(cfgEntry).bufferedReader().use { it.readText() })
                     val oldSig = cfgJson.optString("originalSignature", "")
-                    if (oldSig.isNotEmpty() && !isValidHex(oldSig)) {
+                    if (oldSig.isEmpty() || !isValidHex(oldSig)) {
+                        check(originEntry != null) { "缺少豆包原始安装包，请重新安装官方版后重试" }
                         val tmpOrigin = File(outDir, "origin_probe.apk")
                         try {
                             zf.getInputStream(originEntry).use { input ->
@@ -424,7 +427,7 @@ object ApkPatcher {
         val prepared = PreparedOutput(
             dir = outDir,
             baseApk = signedBase,
-            splitApks = emptyList(), // 覆盖更新走 MODE_INHERIT_EXISTING，复用已安装的同签名分包
+            splitApks = patchSplits(st.splitApks, outDir, material, onProgress),
             isHotUpdate = true,
             doubaoVersionCode = st.versionCode,
             doubaoVersionName = st.versionName,
@@ -432,6 +435,25 @@ object ApkPatcher {
             sourceSplitCount = st.splitApks.size
         )
         return prepared
+    }
+
+    private fun patchSplits(
+        splits: List<File>, outDir: File, material: LocalKeystore.Material, onProgress: (String) -> Unit
+    ): List<File> {
+        val signedSplits = mutableListOf<File>()
+        for ((idx, split) in splits.withIndex()) {
+            onProgress("正在签名分包 (${idx + 1}/${splits.size})…")
+            val unsignedSplit = File(outDir, "split_${idx}_unsigned.apk")
+            val signedSplit = File(outDir, "split_$idx.apk")
+            try {
+                stripSignatureAndAlign(split, unsignedSplit)
+                signApk(unsignedSplit, signedSplit, material)
+                signedSplits.add(signedSplit)
+            } finally {
+                unsignedSplit.delete()
+            }
+        }
+        return signedSplits
     }
 
     private fun savePreparedMeta(context: Context, p: PreparedOutput, status: DoubaoStatus) {
@@ -551,10 +573,10 @@ object ApkPatcher {
                 val loaderBytes = context.assets.open(LOADER_DEX_PATH.removePrefix("assets/")).use { it.readBytes() }
                 out.writeDeflatedBytes(LOADER_DEX_PATH, loaderBytes)
 
-                // 注入 liblspatch.so（必须 STORED 且 4096 页对齐，供 metaloader 直接 dlopen）
+                // 注入 liblspatch.so（必须 STORED 且 16 KB 页对齐，供 metaloader 直接 dlopen）
                 for (soPath in LSPATCH_SO_ASSETS) {
                     val bytes = context.assets.open(soPath.removePrefix("assets/")).use { it.readBytes() }
-                    out.writeStoredBytes(soPath, bytes, align = 4096)
+                    out.writeStoredBytes(soPath, bytes, align = SO_ALIGNMENT)
                 }
 
                 // 注入原始豆包 APK（供 sigBypassLevel=2 openat 重定向）
@@ -624,6 +646,77 @@ object ApkPatcher {
 
     // ---------------- 签名与证书工具 ----------------
 
+    private fun checkHostAbi(context: Context, apks: List<File>) {
+        try {
+            val device = Build.SUPPORTED_ABIS.toList()
+            val nativeDir = getDoubaoPackageInfo(context)?.applicationInfo?.nativeLibraryDir
+            val installedAbi = when (nativeDir?.let { File(it).name }) {
+                "arm64" -> "arm64-v8a"
+                "arm" -> "armeabi-v7a"
+                "x86", "x86_64", "riscv64" -> File(nativeDir).name
+                else -> null
+            }
+            val packaged = mutableSetOf<String>()
+            for (apk in apks) ZipFile(apk).use { zip ->
+                for (entry in zip.entries()) {
+                    val name = entry.name
+                    if (name.startsWith("lib/") && name.endsWith(".so")) packaged.add(name.substringAfter('/').substringBefore('/'))
+                }
+            }
+            val abi = installedAbi ?: device.firstOrNull { packaged.isEmpty() || it in packaged }
+            val asset = "assets/lspatch/so/$abi/liblspatch.so"
+            check(abi in device && (packaged.isEmpty() || abi in packaged) && asset in LSPATCH_SO_ASSETS) {
+                "host=$installedAbi packaged=$packaged device=$device"
+            }
+            context.assets.open(asset.removePrefix("assets/")).use { check(it.read() >= 0) }
+        } catch (t: Throwable) {
+            PatchLog.e(context, "修补组件与宿主匹配检查失败", t)
+            error("当前手机或豆包版本不支持免 Root 一键注入")
+        }
+    }
+
+    private fun verifyPrepared(context: Context, output: PreparedOutput, material: LocalKeystore.Material) {
+        try {
+            for (apk in listOf(output.baseApk) + output.splitApks) {
+                val result = ApkVerifier.Builder(apk).build().verify()
+                check(result.isVerified) { "${apk.name} 验签失败：${result.allErrors}" }
+                val signer = result.signerCertificates.singleOrNull()
+                check(signer != null && signer.encoded.contentEquals(material.certificate.encoded)) { "${apk.name} 签名证书不匹配" }
+                verifyAlignment(apk, apk == output.baseApk)
+            }
+        } catch (t: Throwable) {
+            PatchLog.e(context, "修补结果校验失败", t)
+            error(VERIFY_ERROR)
+        }
+    }
+
+    private fun verifyAlignment(apk: File, isBase: Boolean) {
+        val missing = if (isBase) LSPATCH_SO_ASSETS.toMutableSet() else mutableSetOf()
+        RandomAccessFile(apk, "r").use { file ->
+            val source = DataSources.asDataSource(file)
+            val records = V1SchemeVerifier.parseZipCentralDirectory(source, ApkUtils.findZipSections(source))
+            for (record in records) {
+                val name = record.name
+                val alignment = when {
+                    name in LSPATCH_SO_ASSETS -> SO_ALIGNMENT
+                    name == "resources.arsc" -> 4
+                    name.endsWith(".so") && record.compressionMethod.toInt() == ZipEntry.STORED -> SO_ALIGNMENT
+                    else -> continue
+                }
+                val offset = record.localFileHeaderOffset
+                val header = source.getByteBuffer(offset, 30).order(ByteOrder.LITTLE_ENDIAN)
+                check(header.getInt(0) == 0x04034b50 && header.getShort(8).toInt() == ZipEntry.STORED &&
+                    record.compressionMethod.toInt() == ZipEntry.STORED) { "${apk.name}/$name 条目头或压缩方式错误" }
+                val nameLength = header.getShort(26).toInt() and 0xffff
+                val extraLength = header.getShort(28).toInt() and 0xffff
+                val start = offset + 30 + nameLength + extraLength
+                check(start % alignment == 0L) { "${apk.name}/$name offset=$start alignment=$alignment" }
+                missing.remove(name)
+            }
+        }
+        check(missing.isEmpty()) { "${apk.name} 缺少 $missing" }
+    }
+
     private fun signApk(unsignedFile: File, signedFile: File, material: LocalKeystore.Material) {
         val config = ApkSigner.SignerConfig.Builder(
             "doubaoa11y",
@@ -632,6 +725,7 @@ object ApkPatcher {
         ).build()
         ApkSigner.Builder(listOf(config))
             .setInputApk(unsignedFile)
+            .setLibraryPageAlignmentBytes(SO_ALIGNMENT)
             .setOutputApk(signedFile)
             .setV1SigningEnabled(true)
             .setV2SigningEnabled(true)
@@ -717,15 +811,12 @@ object ApkPatcher {
     private fun readOriginalSignatureHex(context: Context, apkFile: File): String {
         try {
             val result = ApkVerifier.Builder(apkFile).build().verify()
-            val cert = result.signerCertificates.firstOrNull()
-            if (cert != null) {
-                return toHex(cert.encoded)
-            }
-        } catch (_: Throwable) {
+            check(result.isVerified) { "验签失败：${result.errors}" }
+            return toHex(result.signerCertificates.first().encoded)
+        } catch (t: Throwable) {
+            PatchLog.e(context, "读取原包证书失败：${apkFile.name}", t)
+            error("无法校验豆包原始安装包，请重新安装官方版后重试")
         }
-        val pkgInfo = getDoubaoPackageInfo(context)
-        val der = getInstalledCertDer(pkgInfo) ?: error("无法读取豆包输入法的原始签名证书")
-        return toHex(der)
     }
 
     private fun getDoubaoPackageInfo(context: Context): PackageInfo? {
@@ -746,8 +837,8 @@ object ApkPatcher {
         if (pkgInfo == null) return null
         return if (Build.VERSION.SDK_INT >= 28) {
             val si = pkgInfo.signingInfo ?: return null
-            val sigs = if (si.hasMultipleSigners()) si.apkContentsSigners else si.signingCertificateHistory
-            sigs?.firstOrNull()?.toByteArray()
+            val sig = if (si.hasMultipleSigners()) si.apkContentsSigners?.firstOrNull() else si.signingCertificateHistory?.lastOrNull()
+            sig?.toByteArray()
         } else {
             @Suppress("DEPRECATION")
             pkgInfo.signatures?.firstOrNull()?.toByteArray()
@@ -845,9 +936,9 @@ object ApkPatcher {
 
         fun copyEntry(zf: ZipFile, src: ZipEntry) {
             if (src.isDirectory) return
-            val mustStore = src.method == ZipEntry.STORED || src.name == "resources.arsc"
+            val mustStore = src.method == ZipEntry.STORED || src.name == "resources.arsc" || src.name in LSPATCH_SO_ASSETS
             if (mustStore) {
-                val align = if (src.name.endsWith(".so")) 4096 else 4
+                val align = if (src.name.endsWith(".so")) SO_ALIGNMENT else 4
                 val size = src.size
                 val crc = src.crc
                 if (size >= 0 && crc >= 0) {
@@ -861,7 +952,7 @@ object ApkPatcher {
             } else {
                 val dst = ZipEntry(src.name).apply {
                     method = ZipEntry.DEFLATED
-                    time = 0L
+                    time = ZIP_TIME
                 }
                 zos.putNextEntry(dst)
                 zf.getInputStream(src).use { copyStream(it) }
@@ -872,7 +963,7 @@ object ApkPatcher {
         fun writeDeflatedBytes(name: String, data: ByteArray) {
             val e = ZipEntry(name).apply {
                 method = ZipEntry.DEFLATED
-                time = 0L
+                time = ZIP_TIME
             }
             zos.putNextEntry(e)
             zos.write(data)
@@ -901,18 +992,19 @@ object ApkPatcher {
         }
 
         private fun putStoredHeader(name: String, size: Long, crc: Long, align: Int) {
-            zos.flush()
             val nameLen = name.toByteArray(Charsets.UTF_8).size
             val dataOffsetNoExtra = counter.count + 30L + nameLen
-            val rem = (dataOffsetNoExtra % align).toInt()
-            val pad = if (rem == 0) 0 else (align - rem)
+            // Android zipalign 的 0xd935 扩展字段包含字段头、对齐值和零填充。
+            val padding = ((align - (dataOffsetNoExtra + 6) % align) % align).toInt()
+            val alignmentExtra = java.nio.ByteBuffer.allocate(6 + padding).order(ByteOrder.LITTLE_ENDIAN)
+                .putShort(0xd935.toShort()).putShort((2 + padding).toShort()).putShort(align.toShort()).array()
             val e = ZipEntry(name).apply {
                 method = ZipEntry.STORED
                 this.size = size
                 this.compressedSize = size
                 this.crc = crc
-                this.time = 0L
-                if (pad > 0) this.extra = ByteArray(pad)
+                this.time = ZIP_TIME
+                this.extra = alignmentExtra
             }
             zos.putNextEntry(e)
         }
