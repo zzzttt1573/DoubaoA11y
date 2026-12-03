@@ -77,6 +77,7 @@ object Config {
      */
     fun pull(ctx: Context): Boolean {
         val now = android.os.SystemClock.uptimeMillis()
+        if (now < nextProbe) return false
         if (now - lastPull < 800) return false
         lastPull = now
         return try {
@@ -85,7 +86,10 @@ object Config {
             }
             if (isDirty("toolbarCustomOrder")) setStrFromIme(ctx, "toolbarCustomOrder", strs["toolbarCustomOrder"] ?: "")
             val req = appliedWordsVer?.let { v -> android.os.Bundle().apply { putString("wordsVer", v) } }
-            val b = ctx.contentResolver.call(PULL_URI, "dump", null, req) ?: return false
+            val b = ctx.contentResolver.call(PULL_URI, "dump", null, req) ?: error("配置 Provider 未响应")
+            nextProbe = 0L
+            retryDelay = 1000L
+            retryHandler.removeCallbacks(retryProbe)
             var changed = false
             val e = prefs?.edit()
             for (item in ConfigSpec.items) {
@@ -93,6 +97,7 @@ object Config {
                 if (!b.containsKey(item.key)) continue
                 val v = b.getBoolean(item.key, item.default)
                 if (values[item.key] != v) {
+                    noteSchemeChange(item.key, v)
                     values[item.key] = v
                     changed = true
                 }
@@ -139,11 +144,31 @@ object Config {
             changed
         } catch (t: Throwable) {
             // 模块没装、provider 没起来、跨进程被拦：都不影响，继续用现有配置
-            L.w("从设置页同步配置失败：${t.javaClass.simpleName} ${t.message ?: ""}")
+            nextProbe = now + retryDelay
+            retryHandler.removeCallbacks(retryProbe)
+            retryHandler.postAtTime(retryProbe, nextProbe)
+            retryDelay = (retryDelay * 2).coerceAtMost(60_000L)
+            if (now >= nextWarning) {
+                nextWarning = now + 60_000L
+                L.w("配置同步暂不可用，将重试：${t.javaClass.simpleName}")
+            }
             false
         }
     }
 
+    @Volatile
+    private var nextProbe = 0L
+    private var retryDelay = 1000L
+    private var nextWarning = 0L
+    private val retryHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val retryProbe = Runnable {
+        ServiceHooks.appContext?.let { if (pull(it) && ServiceHooks.windowShown) {
+            FullscreenMode.refresh("配置恢复同步")
+            TatansBridge.refresh("配置恢复同步")
+            ToolbarInject.refreshToolbar()
+        } }
+    }
+    fun allowProbe() { nextProbe = 0L }
     private var lastPull = 0L
     private val words = CustomWordState()
     @Volatile
@@ -168,8 +193,14 @@ object Config {
     private val PULL_URI = android.net.Uri.parse("content://${ConfigSpec.SETTINGS_AUTHORITY}/config")
     private val PUSH_URI = android.net.Uri.parse("content://${ConfigSpec.SETTINGS_AUTHORITY}/config")
 
+    private fun noteSchemeChange(key: String, value: Boolean) {
+        if ((key == "msShuangpin" || key == "sogouShuangpin" || key == "virtualKeys" || key == "moduleOn") &&
+            values[key] != value) MicrosoftShuangpin.reset()
+    }
+
     fun set(key: String, v: Boolean) {
         if (!ConfigSpec.defaults.containsKey(key)) return
+        noteSchemeChange(key, v)
         values[key] = v
         try {
             prefs?.edit()?.putBoolean(key, v)?.apply()
@@ -185,6 +216,7 @@ object Config {
      */
     fun setFromIme(ctx: Context?, key: String, v: Boolean) {
         if (!ConfigSpec.defaults.containsKey(key)) return
+        noteSchemeChange(key, v)
         values[key] = v
         val method = when {
             key == "upperOperation" -> "setUpperOperation"

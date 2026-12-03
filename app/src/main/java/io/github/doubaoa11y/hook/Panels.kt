@@ -111,6 +111,12 @@ object Panels {
         }
     }
 
+    fun onWindowHidden() {
+        cancelPendingFocus()
+        last = null
+        lastWasShown = false
+    }
+
     fun active(): View? {
         val v = last?.get() ?: return null
         if (v.isShown && v.width > 0) return v

@@ -53,36 +53,175 @@ object Candidates {
     @Volatile
     private var lastTypingAt = 0L
     @Volatile
+    private var lastCommitAt = 0L
+    @Volatile
     private var suppressSpeakUntil = 0L
     /** 必须属于当前输入会话；无拼音串仅凭手写/实际组字或按键+引擎证据兜底。 */
     val composing: Boolean get() = origin.isOpen() && current.any { it.isNotBlank() }
+    /** 当前候选栏是否为上屏后的联想候选 */
+    val isAssociative: Boolean get() = origin.isAssociative() && current.any { it.isNotBlank() }
     fun hasCandidates(): Boolean = composing
     fun suppressSpeakFor(ms: Long) { suppressSpeakUntil = android.os.SystemClock.uptimeMillis() + ms }
     fun prev(): Boolean { if (!composing || isEnglishBoard()) return false; move(-1); return true }
     fun next(): Boolean { if (!composing || isEnglishBoard()) return false; move(1); return true }
-    fun commit(): Boolean = composing && (commitSelected() || VirtualKeys.tapKeyNamed("空格"))
+    enum class CommitResult { NATIVE_SPACE, FAILED, PENDING, COMPLETED }
+    private enum class Phase { UNDISPATCHED, DISPATCHED, COMPLETED }
+    private data class Identity(val word: String, val engineIndex: Int)
+    private data class CommitRequest(
+        val editorSessionSeq: Long, val snapshotSeq: Long, val candIdentity: Identity,
+        val requestSeq: Long, val connection: android.view.inputmethod.InputConnection,
+        var phase: Phase = Phase.UNDISPATCHED
+    )
+    @Volatile var editorSessionSeq = 0L
+        private set
+    @Volatile var snapshotSeq = 0L
+        private set
+    @Volatile var inputSeq = 0L
+        private set
+    fun cancelCommit() { request = null }
+    private val incomingSnapshots = java.util.concurrent.atomic.AtomicLong()
+    private var appliedSnapshot = 0L
+    private var rawPositions = emptyMap<String, Int>()
+    var emptySnapshotSeq = 0L
+        private set
+    private var requestSeq = 0L
+    private var request: CommitRequest? = null
+    private var selectionLost = false
+    private var navigated = false
+    val needsExplicitCommit get() = request != null || selectionLost || sel > 0 || isAssociative
+    private val connection get() = ViewA11yHooks.service?.currentInputConnection
+
+    private fun failed(): CommitResult {
+        Speaker.speak("未上屏，请重试")
+        return CommitResult.FAILED
+    }
+
+    fun commitTouched(word: String?, editor: Long, snapshot: Long): CommitResult {
+        if (editorSessionSeq != editor || snapshotSeq != snapshot || !composing) return failed()
+        if (request?.phase == Phase.DISPATCHED) return CommitResult.PENDING
+        val position = current.indices.singleOrNull { current[it] == word } ?: return failed()
+        cancelCommit()
+        sel = position
+        navigated = true
+        selectionLost = false
+        return commit(gesture = false, touched = true)
+    }
+
+    fun commit(gesture: Boolean = true, touched: Boolean = false): CommitResult {
+        if (selectionLost || !composing || appliedSnapshot != incomingSnapshots.get()) return failed()
+        val explicit = touched || sel > 0 || isAssociative
+        if (!gesture && !touched && !needsExplicitCommit) return CommitResult.NATIVE_SPACE
+        val i = sel.coerceAtLeast(0)
+        val word = current.getOrNull(i) ?: return failed()
+        val id = Identity(word, engineIdx.getOrNull(i) ?: return failed())
+        val ic = connection ?: return failed()
+        request?.let {
+            if (it.editorSessionSeq == editorSessionSeq && it.connection === ic &&
+                (it.phase == Phase.DISPATCHED || (it.snapshotSeq == snapshotSeq && it.candIdentity == id)))
+                return CommitResult.PENDING
+        }
+        val req = CommitRequest(editorSessionSeq, snapshotSeq, id, ++requestSeq, ic)
+        request = req
+        fun valid() = request === req && req.requestSeq == requestSeq && req.editorSessionSeq == editorSessionSeq &&
+            appliedSnapshot == incomingSnapshots.get() && req.snapshotSeq == snapshotSeq && ic === connection && current.getOrNull(i) == word &&
+            engineIdx.getOrNull(i) == id.engineIndex && i == sel.coerceAtLeast(0) && VirtualKeys.enabled
+        fun dispatch(click: () -> Boolean) {
+            if (req.phase != Phase.UNDISPATCHED) return
+            if (!valid()) {
+                if (request === req) { request = null; failed() }
+                return
+            }
+            req.phase = Phase.DISPATCHED // commitText 可能在 click 返回前同步确认
+            val accepted = try { click() } catch (t: Throwable) {
+                L.hookError("Candidates.dispatch", t)
+                false
+            }
+            if (req.phase == Phase.COMPLETED || request !== req) return
+            if (!accepted) {
+                request = null
+                failed()
+            } else main.postDelayed({
+                if (request === req && editorSessionSeq == req.editorSessionSeq && ic === connection && req.phase == Phase.DISPATCHED) {
+                    request = null
+                    Speaker.speak("尚未确认上屏，请核对后重试")
+                }
+            }, 600)
+        }
+        val j = JniHooks.jni()
+        val method = if (!touched && j != null && ServiceHooks.hostVersion in io.github.doubaoa11y.ConfigSpec.SUPPORTED_VERSIONS &&
+            ServiceHooks.hostVersion != 100508018L && !isAssociative && i > 0)
+            de.robv.android.xposed.XposedHelpers.findMethodExactIfExists(j.javaClass, "selectCand", Int::class.javaPrimitiveType!!)
+        else null
+        when {
+            !explicit -> dispatch { VirtualKeys.pressCandidateSpace() }
+            method != null -> dispatch { method.invoke(j, id.engineIndex); true }
+            current.count { it == word } != 1 || rawPositions[word] == -1 -> { request = null; return failed() }
+            else -> VirtualKeys.clickBoundCandidate(word, rawPositions[word] ?: i, ::valid, ::dispatch) {
+                if (request === req && req.phase == Phase.UNDISPATCHED) {
+                    request = null
+                    if (editorSessionSeq == req.editorSessionSeq && ic === connection && VirtualKeys.enabled) failed()
+                }
+            }
+        }
+        return when {
+            req.phase == Phase.COMPLETED -> CommitResult.COMPLETED
+            request === req -> CommitResult.PENDING
+            else -> CommitResult.FAILED
+        }
+    }
     fun markTyping() {
+        inputSeq++
+        request = null
+        selectionLost = false
+        navigated = false
+        expectedCursor = -1
         lastTypingAt = android.os.SystemClock.uptimeMillis()
         suppressSpeakUntil = 0L
+        main.removeCallbacksAndMessages(token)
         Voice.onManualInput()
         origin.input(CandidateOriginState.Input.KEY)
     }
     fun markHandwriting() {
+        inputSeq++
+        request = null
+        expectedCursor = -1
         lastTypingAt = android.os.SystemClock.uptimeMillis()
         suppressSpeakUntil = 0L
         Voice.onManualInput()
         origin.input(CandidateOriginState.Input.HANDWRITING)
     }
-    fun onCursorMove() { origin.cursorMoved(); clearView("光标移动") }
-    fun onDelete() { clearSession("删除候选") }
+    fun onCursorMove() { inputSeq++; origin.cursorMoved(); clearView("光标移动") }
+    fun manualDelete() { inputSeq++; onDelete() }
+    fun onDelete() { clearSession("删除候选"); MicrosoftShuangpin.noteHostDelete() }
     fun isEnglishBoard(): Boolean = JniHooks.isEnglish || KeyboardState.boardName == "英文键盘"
-    fun onExternalSelection(hasComposingRegion: Boolean) {
-        // 刚抬手输入按键时，合成的 ACTION_UP（40ms 后）和引擎快照还在路上；
-        // 此时到达的异步 onUpdateSelection 多半来自上一笔删除/上屏，不能误判为移光标而挡掉新按键的候选。
-        if (android.os.SystemClock.uptimeMillis() - lastTypingAt < 250L) return
-        // 英文键盘下把光标移到已有单词中间时，豆包会自动给该单词加上 composingRegion 并返回 engineTyping=true，
-        // 若直接放行会把单词联想误当成打字候选；只要最近没真实按过键，仍按移光标清理候选态。
-        if (!isEnglishBoard() && (hasComposingRegion || engineTyping() == true)) return
+    private var expectedCursor = -1
+    private var selectionStart = -1
+    private var selectionEnd = -1
+    private var compositionStart = -1
+    fun editorChanged(start: Int = -1, end: Int = -1) {
+        editorSessionSeq++
+        expectedCursor = -1
+        selectionStart = start
+        selectionEnd = end
+        compositionStart = -1
+        lastTypingAt = 0
+        lastCommitAt = 0
+        reset("编辑器会话变化")
+    }
+    fun onExternalSelection(start: Int, end: Int, candStart: Int, candEnd: Int) {
+        val changed = start != selectionStart || end != selectionEnd
+        selectionStart = start
+        selectionEnd = end
+        compositionStart = candStart
+        if (!changed) return
+        if (expectedCursor >= 0 && start == expectedCursor && end == start &&
+            android.os.SystemClock.uptimeMillis() - lastCommitAt <= 450) {
+            expectedCursor = -1
+            return
+        }
+        if (start == end && candStart >= 0 && end == candEnd && !origin.awaitingAssociation() &&
+            !isAssociative && android.os.SystemClock.uptimeMillis() - lastTypingAt < 250) return
+        expectedCursor = -1
         onCursorMove()
     }
     private var queryFailureLogged = false
@@ -93,8 +232,12 @@ object Candidates {
         if (!queryFailureLogged) { queryFailureLogged = true; L.hookError("Candidates.isTypingInput", t) }
         null
     }
+    private fun waitingForAssociation() = origin.awaitingAssociation() &&
+        android.os.SystemClock.uptimeMillis() - lastCommitAt in 0L..450L
+
     fun onPinyinCleared() {
-        // 手写本来没有拼音串，空拼音通知不能当成取消手写候选。
+        // 手写本来没有拼音串，空拼音通知不能当成取消手写候选；刚上屏后的联想候选同样没有拼音串，绝不能误清！
+        if (waitingForAssociation() || (isAssociative && VirtualKeys.candidateBarVisible())) return
         if (pinyin.isBlank() && origin.fromHandwriting()) return
         if (engineTyping() == false) clearSession("拼音栏已空")
     }
@@ -170,14 +313,12 @@ object Candidates {
     }
 
     /** 抬手（或双击）输入一个键之前问这里；返回 true 表示模块已处理，不再把键交给豆包 */
-    fun onKey(k: Key, keys: List<Key> = emptyList()): Boolean {
-        if (!navOn) return false
+    fun onKey(k: Key, keys: List<Key> = emptyList()): CommitResult {
+        if (k.mainName() == "空格" && needsExplicitCommit) return commit(false)
         val d = navDir(k, keys)
-        if (d != 0) {
-            move(d)
-            return true
-        }
-        return k.mainName() == "空格" && commitSelected()
+        if (d == 0) return CommitResult.NATIVE_SPACE
+        move(d)
+        return CommitResult.COMPLETED
     }
 
     /** 候选栏快照序号（notifyCandidateBarSnapshot 第 1 个参数），加载更多时交给豆包 */
@@ -189,8 +330,26 @@ object Candidates {
     private val loadToken = Any()
 
     private fun move(d: Int) {
+        if (request?.phase == Phase.DISPATCHED) return
+        request = null
+        navigated = true
+        selectionLost = false
         val list = current
         if (list.isEmpty()) return
+        // 联想候选刚出现时 sel=-1（尚未选定），首次右滑直接落到第 1 项并朗读
+        if (sel < 0) {
+            sel = 0
+            VirtualKeys.scrollCandidateBarTo(0, list[0])
+            if (d < 0) {
+                Sound.play("boundary")
+                Speaker.speak("已到头，" + CharWords.candidate(list[0]))
+            } else {
+                Sound.play("scroll")
+                L.i("联想候选切换到第1个「${list[0]}」")
+                Speaker.speak(CharWords.candidate(list[0]), replaceable = true)
+            }
+            return
+        }
         val now = sel.coerceIn(0, list.size - 1)
         val n = now + d
         if (d > 0 && n >= list.size) {
@@ -208,9 +367,11 @@ object Candidates {
             return
         }
         sel = n
+        main.removeCallbacksAndMessages(token)
+        VirtualKeys.scrollCandidateBarTo(n, list[n])
         Sound.play("scroll")
         L.i("候选切换到第${n + 1}个「${list[n]}」")
-        Speaker.speak(CharWords.candidate(list[n]))
+        Speaker.speak(CharWords.candidate(list[n]), replaceable = true)
     }
 
     /** 翻页：让豆包加载更多候选（和手指把候选栏划到最后一样） */
@@ -258,27 +419,10 @@ object Candidates {
             return
         }
         sel = firstNew
+        VirtualKeys.scrollCandidateBarTo(firstNew, list[firstNew])
         Sound.play("scroll")
         L.i("加载更多后切换到第${firstNew + 1}个「${list[firstNew]}」，共 ${list.size} 个（引擎序号 ${engineIdx.firstOrNull()}..${engineIdx.lastOrNull()}）")
         Speaker.speak(CharWords.candidate(list[firstNew]))
-    }
-
-    /** 空格：选了别的候选就上屏那个；还是第一个（引擎序号 0）就照常按空格 */
-    private fun commitSelected(): Boolean {
-        val i = sel
-        if (i < 0 || i >= current.size) return false
-        val e = engineIdx.getOrElse(i) { i }
-        if (i == 0 && e <= 0) return false
-        val j = JniHooks.jni() ?: return false
-        return try {
-            L.i("空格上屏第${i + 1}个候选「${current[i]}」，引擎序号 $e")
-            de.robv.android.xposed.XposedHelpers.callMethod(j, "selectCand", e)
-            sel = 0
-            true
-        } catch (t: Throwable) {
-            L.hookError("Candidates.selectCand", t)
-            false
-        }
     }
 
     /**
@@ -286,10 +430,29 @@ object Candidates {
      * 不清的话模块一直以为还在打拼音：空格不能语音，逗号句号还在切换候选。
      * 上屏后还剩拼音的（只选了前半截），豆包会紧接着送新的候选栏，状态会再设回来。
      */
+    private fun forEditor(ic: android.view.inputmethod.InputConnection, action: () -> Unit) {
+        val editor = editorSessionSeq
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            if (ic === connection) action()
+        } else main.post { if (editor == editorSessionSeq && ic === connection) action() }
+    }
+
     fun install() {
-        InputHooks.onCommit { origin.committed(); clearView("上屏") }
-        InputHooks.onComposing { text ->
-            if (text.isBlank()) clearSession("拼音删空")
+        InputHooks.onCommit { ic, value, cursor -> forEditor(ic) {
+            inputSeq++
+            request?.takeIf { it.phase == Phase.DISPATCHED && it.connection === ic &&
+                it.editorSessionSeq == editorSessionSeq && it.candIdentity.word == value }?.let {
+                it.phase = Phase.COMPLETED
+                Sound.play("gesture")
+            }
+            val base = if (compositionStart >= 0) compositionStart else minOf(selectionStart, selectionEnd)
+            expectedCursor = if (base >= 0 && cursor == 1) base + value.length else -1
+            lastCommitAt = android.os.SystemClock.uptimeMillis()
+            origin.committed()
+            clearView("上屏")
+        } }
+        InputHooks.onComposing { ic, text -> forEditor(ic) {
+            if (text.isBlank()) { if (!origin.awaitingAssociation() && !isAssociative) clearSession("拼音删空") }
             else if (!Voice.isRecording() && !origin.isMoved()) {
                 // 英文键盘若近期未发生真实按键输入（光标落入已有单词触发的重新组字/联想），不误开启候选态
                 val recentlyTyped = android.os.SystemClock.uptimeMillis() - lastTypingAt < 1500L
@@ -297,9 +460,11 @@ object Candidates {
                     origin.input(CandidateOriginState.Input.COMPOSING)
                 }
             }
-        }
-        InputHooks.onFinishComposing { origin.committed(); clearView("结束组字") }
-        InputHooks.onDelete { onDelete() }
+        } }
+        InputHooks.onFinishComposing { ic -> forEditor(ic) {
+            if (!isAssociative && !waitingForAssociation() && request?.phase != Phase.DISPATCHED) clearSession("结束组字")
+        } }
+        InputHooks.onDelete { ic -> forEditor(ic) { onDelete() } }
     }
 
     /** 工具栏恢复闲置。豆包在短信快捷输入等场景可能忽略切换，先核对引擎确实已退出组字。 */
@@ -309,7 +474,7 @@ object Candidates {
         try {
             val typing = de.robv.android.xposed.XposedHelpers.callMethod(j, "isTypingInput") as? Boolean ?: return
             L.i("工具栏恢复闲置：引擎组字=$typing")
-            if (!typing && !origin.fromHandwriting()) clearSession("工具栏恢复，拼音已清空")
+            if (!typing && !origin.fromHandwriting() && !isAssociative && !origin.awaitingAssociation()) clearSession("工具栏恢复，拼音已清空")
         } catch (t: Throwable) {
             L.hookError("Candidates.toolbarIdle", t)
         }
@@ -318,10 +483,17 @@ object Candidates {
     /** 清理候选会话但保留“刚移过光标”标记（用于删空/重框旧组字等非键盘输入回调） */
     private fun clearSession(why: String) { origin.clearSession(); clearView(why) }
 
-    fun reset(why: String) { origin.clear(); clearView(why) }
+    fun reset(why: String) { inputSeq++; origin.clear(); clearView(why) }
+
+    private val emptyPinyinReasons = setOf("拼音栏已空", "无当前输入会话的候选", "拼音删空")
 
     private fun clearView(why: String) {
         if (pinyin.isNotEmpty() || current.isNotEmpty()) L.i("候选状态清空（$why）")
+        request = null
+        rawPositions = emptyMap()
+        snapshotSeq++
+        navigated = false
+        selectionLost = false
         current = emptyList()
         engineIdx = emptyList()
         pinyin = ""
@@ -332,9 +504,38 @@ object Candidates {
         loadingFrom = null
         main.removeCallbacksAndMessages(token)
         main.removeCallbacksAndMessages(loadToken)
+        if (!MicrosoftShuangpin.hasPendingZeroO() || why !in emptyPinyinReasons)
+            MicrosoftShuangpin.reset()
+        VirtualKeys.clearCandidateHighlight()
+        FullscreenMode.onCandidateStateChanged(false, why)
     }
 
     fun onSnapshot(args: Array<Any?>) {
+        val serial = incomingSnapshots.incrementAndGet()
+        val editor = editorSessionSeq
+        val input = inputSeq
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            val copy = Array(args.size) { i -> when (val a = args[i]) {
+                is Array<*> -> a.clone()
+                is IntArray -> a.clone()
+                else -> a
+            } }
+            main.post {
+                if (editor == editorSessionSeq && input == inputSeq && serial == incomingSnapshots.get())
+                    applySnapshot(copy, serial)
+            }
+            return
+        }
+        applySnapshot(args, serial)
+    }
+
+    private fun applySnapshot(args: Array<Any?>, serial: Long) {
+        appliedSnapshot = serial
+        snapshotSeq++
+        if (request?.phase == Phase.UNDISPATCHED) {
+            request = null
+            failed()
+        }
         @Suppress("UNCHECKED_CAST")
         val raw = (args.firstOrNull { it is Array<*> && it.isArrayOf<String>() } as? Array<String>).orEmpty()
         val py = args.firstOrNull { it is String } as? String ?: ""
@@ -348,6 +549,13 @@ object Candidates {
             list.add(raw[k])
             eng.add(e)
         }
+        if (list.isEmpty()) emptySnapshotSeq++
+        val positions = mutableMapOf<String, Int>()
+        for ((position, word) in raw.withIndex()) {
+            positions[word] = if (word in positions || (idx?.get(position) ?: position) < 0) -1 else position
+        }
+        rawPositions = positions
+        if (!waitingForAssociation() && origin.awaitingAssociation()) origin.clearSession()
         // 删空时可能收到空数组或 null；也可能仅剩“手写找字”等非候选入口。
         // 必须同时撤掉翻页等待和延迟朗读，避免旧候选继续影响空格、标点。
         val typingNow = engineTyping()
@@ -366,6 +574,7 @@ object Candidates {
             return
         }
         (args.getOrNull(0) as? Long)?.let { snapId = it }
+        MicrosoftShuangpin.alignWithPinyin(py)
         val oldPy = pinyin
         val prevList = current
         val prevEng = engineIdx
@@ -386,11 +595,42 @@ object Candidates {
                     loadingFrom = null
                     main.removeCallbacksAndMessages(loadToken)
                 }
+                val oldWord = prevList.getOrNull(sel)
+                val relocated = if (navigated && oldPy == py && prevList.count { it == oldWord } == 1)
+                    list.indices.singleOrNull { list[it] == oldWord } else null
                 current = list
                 engineIdx = eng
                 pinyin = py
-                sel = 0
+                if (relocated != null && !selectionLost) {
+                    sel = relocated
+                    VirtualKeys.scrollCandidateBarTo(sel, list[sel])
+                } else {
+                    selectionLost = navigated
+                    sel = 0
+                    VirtualKeys.clearCandidateHighlight()
+                }
             }
+        }
+        FullscreenMode.onCandidateStateChanged(composing, if (origin.isAssociative()) "联想候选" else "候选快照")
+        if (origin.isAssociative()) {
+            // 用户已在手动左右滑浏览联想词时，云端二次刷新不再打断朗读或强行拉回第 1 项
+            if (navigated) return
+            if (!VirtualKeys.enabled || !Config.b("speakCandidate")) return
+            if (android.os.SystemClock.uptimeMillis() < suppressSpeakUntil) return
+            val first = list.firstOrNull { it.isNotBlank() } ?: return
+            val key = "assoc|$first"
+            if (key == last) return
+            last = key
+            main.removeCallbacksAndMessages(token)
+            // 豆包联想快照本身已在上屏后 110–240ms 到达，无需再人为加延迟；若期间已摸键盘继续打字则跳过
+            if (VirtualKeys.lastAnnounceAt() > lastCommitAt) {
+                L.i("已摸到键盘继续输入，跳过朗读联想首项「$first」")
+                return
+            }
+            val text = CharWords.candidate(first)
+            L.i("朗读联想首项「$first」")
+            Speaker.speak(text, replaceable = true)
+            return
         }
         if (waiting != null && py == oldPy) return
         if (!VirtualKeys.enabled || !Config.b("speakCandidate")) return
@@ -408,14 +648,14 @@ object Candidates {
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
             L.i("朗读候选「$first」（py=$py）")
-            Speaker.speak(text)
+            Speaker.speak(text, replaceable = true)
         } else {
             main.postAtTime({
                 if (android.os.SystemClock.uptimeMillis() < suppressSpeakUntil) return@postAtTime
                 if (VirtualKeys.movedOnSinceTap()) L.i("已摸到下一个键，不读候选「$first」")
                 else {
                     L.i("朗读候选「$first」（py=$py）")
-                    Speaker.speak(text)
+                    Speaker.speak(text, replaceable = true)
                 }
             }, token, android.os.SystemClock.uptimeMillis())
         }

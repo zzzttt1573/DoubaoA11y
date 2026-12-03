@@ -18,6 +18,8 @@ object SpeechEngine {
     private var generation = 0
     private var starting = false
     private var ready = false
+    private val importantEnds = mutableSetOf<String>()
+    private var afterImportant: (() -> Unit)? = null
     private var failedAt = 0L
 
     private fun configKey(p: SharedPreferences): String {
@@ -60,11 +62,19 @@ object SpeechEngine {
                         else TextToSpeech(ctx.applicationContext, listener, pkg)
                     engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(id: String?) { }
-                        override fun onDone(id: String?) { }
+                        override fun onDone(id: String?) {
+                            synchronized(this@SpeechEngine) {
+                                if (token == generation && importantEnds.remove(id) && importantEnds.isEmpty()) {
+                                    val next = afterImportant
+                                    afterImportant = null
+                                    next?.invoke()
+                                }
+                            }
+                        }
                         @Deprecated("兼容旧 TTS 引擎")
                         override fun onError(id: String?) {
                             synchronized(this@SpeechEngine) {
-                                if (token == generation) { ready = false; failedAt = android.os.SystemClock.uptimeMillis() }
+                                if (token == generation) { importantEnds.clear(); afterImportant = null; ready = false; failedAt = android.os.SystemClock.uptimeMillis() }
                             }
                             android.util.Log.w("DoubaoA11y", "语音库异步播放失败，后续提示回退读屏")
                         }
@@ -106,9 +116,14 @@ object SpeechEngine {
     }
 
     @Synchronized
-    fun speak(ctx: Context, p: SharedPreferences, text: String): Boolean {
+    fun speak(ctx: Context, p: SharedPreferences, text: String, important: Boolean = false): Boolean {
         prepare(ctx, p)
         if (!ready || text.isBlank()) return false
+        if (importantEnds.isNotEmpty() && !important) {
+            afterImportant = { speak(ctx, p, text) }
+            return true
+        }
+        if (important && importantEnds.size >= 16) return false
         return try {
             val e = engine ?: return false
             val b = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, (p.getInt("ttsVolume", 100) / 100f).coerceIn(0f, 1f)) }
@@ -117,12 +132,13 @@ object SpeechEngine {
             val baseId = "module-${generation}-${System.nanoTime()}"
             var ok = true
             for (i in chunks.indices) {
-                val mode = if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                val mode = if (i == 0 && importantEnds.isEmpty()) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
                 if (e.speak(chunks[i], mode, b, "$baseId-$i") != TextToSpeech.SUCCESS) {
                     ok = false
                     break
                 }
             }
+            if (ok && important) { importantEnds.add("$baseId-${chunks.lastIndex}"); afterImportant = null }
             if (!ok) { ready = false; failedAt = android.os.SystemClock.uptimeMillis() }
             ok
         } catch (t: Throwable) {
@@ -162,9 +178,11 @@ object SpeechEngine {
     }
 
     @Synchronized
-    fun stop() { try { engine?.stop() } catch (_: Throwable) { } }
+    fun stop() { importantEnds.clear(); afterImportant = null; try { engine?.stop() } catch (_: Throwable) { } }
 
     private fun detachLocked(): TextToSpeech? {
+        importantEnds.clear()
+        afterImportant = null
         generation++
         starting = false
         ready = false

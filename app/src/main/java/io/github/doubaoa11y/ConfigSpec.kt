@@ -9,8 +9,8 @@ package io.github.doubaoa11y
  */
 object ConfigSpec {
     /** 模块自己的版本（build.gradle.kts 从这里读） */
-    const val MODULE_VERSION_CODE = 54
-    const val MODULE_VERSION_NAME = "3.1.0"
+    const val MODULE_VERSION_CODE = 55
+    const val MODULE_VERSION_NAME = "3.2.0"
 
     const val TARGET_PACKAGE = "com.bytedance.android.doubaoime"
     /** 已适配的豆包版本：版本号 -> 版本名 */
@@ -19,6 +19,7 @@ object ConfigSpec {
         100505010L to "1.5.5",
         100506012L to "1.5.6",
         100507010L to "1.5.7",
+        100508018L to "1.5.8",
     )
     val SUPPORTED_NAMES: String get() = SUPPORTED_VERSIONS.values.joinToString("、")
 
@@ -101,6 +102,12 @@ object ConfigSpec {
         Item("logText", "日志包含输入的文字", false, Group.LOG,
             "提示：默认把打的字和语音识别的文字换成星号。排查语音、候选的问题时，作者可能会请你打开"),
         // 延迟调整
+        Item("msShuangpin", "微软双拼映射", false, Group.INPUT,
+            "提示：豆包需选择自然码双拼；开启后按微软双拼键位输入（零声母用 O，ü 用 Y，ing 用 Z 左侧的分号/分词键）；与搜狗双拼映射互斥，都关闭恢复自然码"),
+        Item("sogouShuangpin", "搜狗双拼映射", false, Group.INPUT,
+            "提示：豆包需选择自然码双拼；开启后按搜狗双拼键位输入（零声母统一用 O，其余与自然码一致）；与微软双拼映射互斥，都关闭恢复自然码"),
+        Item("numPadSwap", "数字键盘返回右移并加艾特", false, Group.INPUT,
+            "提示：开启后数字键盘下“返回”移到 0 右侧、“点”移到 0 左侧，左侧“百分号”改为输入 @；关闭恢复原样"),
         Item("symbolScroll", "符号区域停留翻页", true, Group.HOLD),
         // 快速输入（触摸直接到键盘时）
         Item("tatansFast", "快速输入", true, Group.FAST,

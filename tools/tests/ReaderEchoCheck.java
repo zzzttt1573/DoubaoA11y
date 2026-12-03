@@ -57,7 +57,14 @@ public final class ReaderEchoCheck {
         check(!s.isOpen());
         check(s.snapshot(false, true, true)); // 部分组字之后引擎仍在组字
         s.committed();
-        check(!s.snapshot(false, true, false));
+        check(s.awaitingAssociation());
+        check(!s.snapshot(false, false, false));
+        check(s.awaitingAssociation()); // 上屏后的空快照先到，仍可接收本会话联想
+        check(s.snapshot(false, true, false));
+        check(s.isAssociative());
+        s.cursorMoved();
+        check(!s.awaitingAssociation());
+        check(!s.snapshot(false, true, false)); // 移光标后迟到的云端联想失效
         check(!s.snapshot(false, true, true)); // 完整提交后不复活旧来源
         s.input(CandidateOriginState.Input.HANDWRITING);
         check(s.snapshot(false, true, null));
@@ -65,6 +72,9 @@ public final class ReaderEchoCheck {
         s.cursorMoved();
         check(!s.snapshot(false, true, true));
         check(!s.snapshot(true, true, true)); // 移光标后旧快照不能抢回手势
+        s.input(CandidateOriginState.Input.COMPOSING);
+        check(!s.snapshot(false, true, null)); // 编辑器被动重框不能解除移光标隔离
+        s.input(CandidateOriginState.Input.KEY);
         s.input(CandidateOriginState.Input.COMPOSING);
         check(s.snapshot(false, true, null));
         s.clear();
@@ -139,7 +149,8 @@ public final class ReaderEchoCheck {
         check("界已取消".equals(GestureSpeechFormat.INSTANCE.deselected("界")));
         check("好已删除".equals(GestureSpeechFormat.INSTANCE.deleted("好", 1)));
         check("逗号已删除".equals(GestureSpeechFormat.INSTANCE.deleted("逗号", 1)));
-        check("8个字已删除".equals(GestureSpeechFormat.INSTANCE.deleted("一二三四五六七八", 8)));
+        check("一二三四五六七八已删除".equals(GestureSpeechFormat.INSTANCE.deleted("一二三四五六七八", 8)));
+        check("8个字已删除".equals(GestureSpeechFormat.INSTANCE.deleted("", 8)));
         check("你好已复制".equals(GestureSpeechFormat.INSTANCE.copied("你好", 2)));
         check("你好已剪切".equals(GestureSpeechFormat.INSTANCE.cut("你好", 2)));
         check("你好已粘贴".equals(GestureSpeechFormat.INSTANCE.pasted("你好", 2)));
@@ -210,9 +221,9 @@ public final class ReaderEchoCheck {
         check(TwoFingerTapPolicy.INSTANCE.shouldDeferSlideForDrag(true, 41));
         check(!TwoFingerTapPolicy.INSTANCE.shouldDeferSlideForDrag(true, 0));
         check(!TwoFingerTapPolicy.INSTANCE.shouldDeferSlideForDrag(false, 41));
-        check(TwoFingerTapPolicy.INSTANCE.dragEnterDelayMs(300) == 300L);
-        check(TwoFingerTapPolicy.INSTANCE.dragEnterDelayMs(100) == 180L);
-        check(TwoFingerTapPolicy.INSTANCE.dragEnterDelayMs(800) == 320L);
+        check(!TwoFingerTapPolicy.INSTANCE.shouldDeferSlideForDrag(false, 0));
+        check(TwoFingerTapPolicy.INSTANCE.isDoubleTap(true, 1000L, 1340L, 240f, -240f, 240f, 340L));
+        check(!TwoFingerTapPolicy.INSTANCE.isDoubleTap(true, 1000L, 999L, 0f, 0f, 240f, 340L));
 
         System.out.println("PASS " + count + " reader echo/candidate policy checks; no device or user data accessed");
     }

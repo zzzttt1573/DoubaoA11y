@@ -39,8 +39,9 @@ object Sound {
 
     private val missingCustomSlots = ConcurrentHashMap.newKeySet<String>()
     private val syncedSigs = ConcurrentHashMap<String, String>()
+    private val readyBuiltins = ConcurrentHashMap<String, File>()
+    private val readyCustoms = ConcurrentHashMap<String, File>()
     @Volatile private var lastAudioSig: String? = null
-    @Volatile private var builtinsMaterialized = false
 
     fun init(c: Context) {
         val app = c.applicationContext ?: c
@@ -69,6 +70,7 @@ object Sound {
         if (sig == lastAudioSig) return
         lastAudioSig = sig
         missingCustomSlots.clear()
+        readyCustoms.clear()
         worker.execute {
             try {
                 ensureBuiltinsMaterialized(c)
@@ -85,6 +87,7 @@ object Sound {
         if (!A11yState.moduleOn || !Config.b("soundOn")) return
         worker.execute {
             try {
+                ensureBuiltinsMaterialized(c)
                 syncCustomNow(c)
             } catch (t: Throwable) {
                 L.hookError("Sound.syncCustomSounds", t)
@@ -95,23 +98,24 @@ object Sound {
     fun play(event: String) {
         if (!A11yState.recording || !Config.b("soundOn")) return
         if (event !in SoundEngine.events) return
-        val c = context ?: return
+        if (context == null) return
         val volume = Config.i("soundVolume").coerceIn(0, 100) / 100f
         if (volume <= 0f) return
         val seq = engine.accept(SoundEngine.priorityOf(event), preview = false)
         if (seq < 0L) return
 
-        val selected = selectedFor(c, event)
+        val selected = selectedFor(event)
         val fallbackSlot = selected.removePrefix("builtin.").takeIf { it in SoundEngine.slots }
             ?: event.takeIf { it in SoundEngine.slots } ?: "key"
         val fallbackKey = "builtin.$fallbackSlot"
-        val fallbackFile = builtinFile(c, fallbackSlot)
+        val fallbackFile = readyBuiltins[fallbackSlot]
+        if (fallbackFile == null) rebuild(fallbackKey)
         val usage = wantUsage()
         val guard = { A11yState.recording && Config.b("soundOn") }
 
         if (!selected.startsWith("builtin.") && ZipBackup.validSlot(selected)) {
-            val cached = customFile(c, selected)
-            if (cached.isFile && cached.length() > 0L) {
+            val cached = readyCustoms[selected]?.takeUnless { selected in missingCustomSlots }
+            if (cached != null) {
                 engine.playFile(
                     seq = seq,
                     key = selected,
@@ -122,10 +126,11 @@ object Sound {
                     fallbackKey = fallbackKey,
                     fallbackFile = fallbackFile,
                     guard = guard,
+                    missing = ::rebuild,
                 )
             } else {
                 // 本地尚无缓存：立刻播已热内置回退音（零延迟），同时后台静默拉取供下次使用
-                if (fallbackFile != null && fallbackFile.isFile) {
+                if (fallbackFile != null) {
                     engine.playFile(
                         seq = seq,
                         key = fallbackKey,
@@ -134,25 +139,15 @@ object Sound {
                         volume = volume,
                         preview = false,
                         guard = guard,
+                        missing = ::rebuild,
                     )
                 }
-                if (selected !in missingCustomSlots) {
-                    worker.execute {
-                        try {
-                            val fetched = fetchCustom(c, selected, expectedSig = null)
-                            if (fetched != null) {
-                                engine.invalidate(selected)
-                                engine.prewarmFiles(wantUsage(), listOf(selected to fetched))
-                            }
-                        } catch (_: Throwable) {
-                        }
-                    }
-                }
+                if (selected !in missingCustomSlots) rebuild(selected)
             }
             return
         }
 
-        if (fallbackFile != null && fallbackFile.isFile && fallbackFile.length() > 100L) {
+        if (fallbackFile != null) {
             engine.playFile(
                 seq = seq,
                 key = fallbackKey,
@@ -161,15 +156,32 @@ object Sound {
                 volume = volume,
                 preview = false,
                 guard = guard,
+                missing = ::rebuild,
             )
-        } else if (!builtinsMaterialized) {
-            worker.execute {
-                try {
-                    ensureBuiltinsMaterialized(c)
-                    prewarmCurrent(c)
-                } catch (_: Throwable) {
+        }
+    }
+
+    private val rebuildAfter = ConcurrentHashMap<String, Long>()
+    private fun rebuild(key: String) {
+        val c = context ?: return
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now < (rebuildAfter[key] ?: 0L)) return
+        rebuildAfter[key] = now + 1000
+        worker.execute {
+            try {
+                engine.invalidate(key)
+                if (key.startsWith("builtin.")) {
+                    val slot = key.removePrefix("builtin.")
+                    readyBuiltins.remove(slot)
+                    materializeBuiltin(c, slot)?.let {
+                        readyBuiltins[slot] = it
+                        engine.prewarmFiles(wantUsage(), listOf(key to it))
+                    }
+                } else {
+                    readyCustoms.remove(key)
+                    syncCustomNow(c)
                 }
-            }
+            } catch (t: Throwable) { L.hookError("Sound.rebuild", t) }
         }
     }
 
@@ -190,7 +202,7 @@ object Sound {
         return "${Config.b("soundOn")}|${Config.b("ttsA11yStream")}|$bindings"
     }
 
-    private fun selectedFor(c: Context, event: String): String {
+    private fun selectedFor(event: String): String {
         val key = SoundEngine.keys[event] ?: return "builtin.$event"
         val saved = Config.s(key + "Id")
         if (saved.isNotEmpty()) {
@@ -199,7 +211,7 @@ object Sound {
             return "builtin.$event"
         }
         val old = SoundEngine.slots.getOrNull(Config.i(key)) ?: event
-        return if (customFile(c, old).isFile) old else "builtin.$old"
+        return if (readyCustoms.containsKey(old) && old !in missingCustomSlots) old else "builtin.$old"
     }
 
     private fun boundCustomIds(c: Context): Set<String> {
@@ -222,11 +234,17 @@ object Sound {
         val items = ArrayList<Pair<String, File>>()
         for (slot in SoundEngine.slots) {
             val f = builtinFile(c, slot)
-            if (f != null && f.isFile && f.length() > 100L) items.add("builtin.$slot" to f)
+            if (f != null && f.isFile && f.length() > 100L) {
+                readyBuiltins[slot] = f
+                items.add("builtin.$slot" to f)
+            }
         }
         for (id in boundCustomIds(c)) {
             val f = customFile(c, id)
-            if (f.isFile && f.length() in 1L..SoundPlayer.MAX_POOL_FILE_BYTES) items.add(id to f)
+            if (f.isFile && f.length() in 1L..SoundPlayer.MAX_POOL_FILE_BYTES) {
+                readyCustoms[id] = f
+                items.add(id to f)
+            }
         }
         if (items.isNotEmpty()) engine.prewarmFiles(usage, items)
     }
@@ -238,11 +256,14 @@ object Sound {
     }
 
     private fun ensureBuiltinsMaterialized(c: Context) {
-        var allReady = true
         for (slot in SoundEngine.slots) {
-            if (materializeBuiltin(c, slot) == null) allReady = false
+            val out = builtinFile(c, slot)
+            if (out == null || !out.isFile || out.length() <= 100L) {
+                readyBuiltins.remove(slot)
+                engine.invalidate("builtin.$slot")
+            }
+            materializeBuiltin(c, slot)?.let { readyBuiltins[slot] = it }
         }
-        builtinsMaterialized = allReady
     }
 
     private fun materializeBuiltin(c: Context, slot: String): File? {
@@ -365,22 +386,32 @@ object Sound {
             if (manifest != null) {
                 if (remoteSig == null) {
                     missingCustomSlots.add(id)
+                    if (readyCustoms.remove(id) != null) engine.invalidate(id)
+                    if (target.exists()) target.delete()
+                    if (syncedSigs.containsKey(id)) saveSig(c, id, null)
                     continue
                 }
                 missingCustomSlots.remove(id)
                 if (target.isFile && target.length() > 0L && syncedSigs[id] == remoteSig) {
+                    readyCustoms[id] = target
                     continue
                 }
+                readyCustoms.remove(id)
+                engine.invalidate(id)
                 val fetched = fetchCustom(c, id, remoteSig)
                 if (fetched != null) {
+                    readyCustoms[id] = fetched
                     engine.invalidate(id)
                     if (fetched.length() <= SoundPlayer.MAX_POOL_FILE_BYTES) prewarmBatch.add(id to fetched)
                 }
             } else {
                 // Provider 暂不可用或旧版无 soundManifest：继续保留已有本地缓存，仅缺失时尝试拉取
-                if (id in missingCustomSlots || (target.isFile && target.length() > 0L)) continue
+                if (id in missingCustomSlots) continue
+                if (target.isFile && target.length() > 0L) { readyCustoms[id] = target; continue }
+                readyCustoms.remove(id)
                 val fetched = fetchCustom(c, id, expectedSig = null)
                 if (fetched != null) {
+                    readyCustoms[id] = fetched
                     engine.invalidate(id)
                     if (fetched.length() <= SoundPlayer.MAX_POOL_FILE_BYTES) prewarmBatch.add(id to fetched)
                 }

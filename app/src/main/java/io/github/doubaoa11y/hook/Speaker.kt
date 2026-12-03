@@ -20,7 +20,7 @@ object Speaker {
     private sealed class TtsCmd {
         object Warmup : TtsCmd()
         object Stop : TtsCmd()
-        class Speak(val text: String, val usePunct: Boolean, val gen: Long) : TtsCmd()
+        class Speak(val text: String, val usePunct: Boolean, val gen: Long, val replaceable: Boolean) : TtsCmd()
     }
 
     private val queueLock = Any()
@@ -75,7 +75,7 @@ object Speaker {
                         if (cmd.gen != speakGen) continue
                         ttsRequested = true
                         val spoken = if (cmd.usePunct) Names.punctuationText(cmd.text) else cmd.text
-                        val b = Bundle().apply { putString("text", spoken) }
+                        val b = Bundle().apply { putString("text", spoken); putBoolean("important", !cmd.replaceable) }
                         val ok = try {
                             ctx?.contentResolver?.call(io.github.doubaoa11y.SettingsProvider.URI, "speak", null, b)?.getBoolean("accepted") == true
                         } catch (t: Throwable) {
@@ -112,7 +112,7 @@ object Speaker {
     fun hushReader() { /* 不压制用户读屏，宿主应用的选区提示由读屏自身决定。 */ }
     fun echo(text: String) = speak(text)
 
-    fun speak(text: String) {
+    fun speak(text: String, replaceable: Boolean = false) {
         if (!A11yState.recording || text.isBlank() || SystemClock.uptimeMillis() < muteUntil) return
         val byReader = Config.b("speakByReader")
         // 走读屏模式时发送无障碍事件必须在主线程，直接调用即可，避免主线程 -> 工作线程 -> 主线程的无效切换
@@ -120,12 +120,16 @@ object Speaker {
             readerSay(text)
             return
         }
-        // 独立 TTS 需要跨进程 contentResolver.call，放到单线程串行队列异步执行；最多保留最近 8 条，永不丢弃 stop
+        // 独立 TTS 需要跨进程 contentResolver.call，放到单线程串行队列异步执行；摸键和候选只保留最新一条，操作提示按顺序交付
         val usePunct = Config.b("ttsPunctuationNames")
         synchronized(queueLock) {
             val gen = speakGen
-            while (pendingSpeaks.size >= 8) pendingSpeaks.removeFirst()
-            pendingSpeaks.addLast(TtsCmd.Speak(text, usePunct, gen))
+            pendingSpeaks.removeAll { it.replaceable }
+            if (pendingSpeaks.size >= 16) {
+                if (replaceable) return
+                pendingSpeaks.removeFirst()
+            }
+            pendingSpeaks.addLast(TtsCmd.Speak(text, usePunct, gen, replaceable))
             scheduleDrainLocked()
         }
     }

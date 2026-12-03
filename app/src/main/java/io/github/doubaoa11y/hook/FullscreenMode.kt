@@ -65,8 +65,41 @@ object FullscreenMode {
     /** 上一次应用的布局（宽/高/键盘顶边），没变就不重复请求布局 */
     private var lastLayoutKey = ""
 
-    /** 该不该全屏：输入方式选了上半屏操作，并且模块总开关开着，并且没被“暂时关闭全屏” */
-    val wanted: Boolean get() = Config.fullscreen && A11yState.moduleOn && A11yState.recording && !tempSuspended
+    /** 完整上半屏操作模式（用户显式开启「上半屏手势」） */
+    val fullWanted: Boolean get() = Config.fullscreen && A11yState.moduleOn && A11yState.recording && !tempSuspended
+
+    /** 半屏滑动选字临时接管态：关闭上半屏手势且当前有非英文候选词时自动启用 */
+    val candSwipeOnly: Boolean
+        get() = !Config.fullscreen && !tempSuspended &&
+            (A11yState.directTouch || (rawTouchObserved && VirtualKeys.touchMode)) && A11yState.moduleOn && A11yState.recording &&
+            Candidates.composing && !Candidates.isEnglishBoard()
+
+    private var rawTouchObserved = false
+    fun noteTouchDelivery(raw: Boolean) {
+        if (rawTouchObserved == raw) return
+        rawTouchObserved = raw
+        if (!Config.fullscreen && Candidates.composing) {
+            main.post { onCandidateStateChanged(Candidates.composing, "触摸交付变化") }
+        }
+    }
+
+    /** 该不该挂载上半屏手势层：完整上半屏操作，或半屏有候选时的临时滑动选字 */
+    val wanted: Boolean get() = fullWanted || candSwipeOnly
+
+    /** 候选状态变化时动态挂载/撤回半屏滑动选字手势层（完整上半屏模式开启时无操作） */
+    fun onCandidateStateChanged(hasCandidates: Boolean, why: String) {
+        if (fullWanted) return
+        val run = {
+            if (!fullWanted) {
+                if (hasCandidates && candSwipeOnly && keyboardShown()) {
+                    if (!active) attach("半屏滑动选字（$why）")
+                } else if (active || layer != null) {
+                    detach("半屏候选结束（$why）")
+                }
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) run() else main.post(run)
+    }
 
     /**
      * 用户执行“暂时关闭全屏模式”后的标记：true 期间退回半屏（键盘不收），
@@ -132,6 +165,7 @@ object FullscreenMode {
     fun onWindowHidden() {
         // 键盘收起：清掉“暂时关闭全屏”标记，下次展开自动恢复全屏
         tempSuspended = false
+        rawTouchObserved = false
         detach("键盘收起")
     }
 
@@ -160,7 +194,7 @@ object FullscreenMode {
             // 比“显示标志”更严一层：键盘本体要真的在屏幕上撑着。
             // 豆包切到某些面板时 isInputViewShown 还是 true，但键盘已经收起来了，
             // 这时候按全屏处理会顺手关掉触摸浏览。拿不到键盘视图时不阻塞（老机型兜底）。
-            val v = findInputView(dv)
+            val v = cachedInputView(dv)
             if (v != null && (!v.isShown || v.height <= 0)) return false
             true
         } catch (_: Throwable) {
@@ -203,7 +237,9 @@ object FullscreenMode {
                 dv.addView(l, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, Gravity.TOP))
             } catch (t: Throwable) {
                 L.e("上半屏操作：手势层挂不上", t)
-                decor = null
+                inputView = null
+        searchedRoot = null
+        decor = null
                 dialog = null
                 fail("手势层挂不上")
                 return
@@ -327,7 +363,7 @@ object FullscreenMode {
 
     /** 键盘顶边（含工具栏、候选栏）在窗口里的 y 坐标 */
     private fun keyboardTop(dv: ViewGroup): Int {
-        val v = findInputView(dv) ?: return -1
+        val v = cachedInputView(dv) ?: return -1
         if (!v.isShown || v.height <= 0) return if (kbTop > 0) kbTop else -1
         return try {
             val p = IntArray(2)
@@ -336,6 +372,18 @@ object FullscreenMode {
         } catch (_: Throwable) {
             -1
         }
+    }
+
+    private var inputView: View? = null
+    private var searchedRoot: View? = null
+    private var searchedAt = 0L
+    private fun cachedInputView(root: ViewGroup): View? {
+        inputView?.let { if (it.isAttachedToWindow && it.rootView === root) return it }
+        val now = android.os.SystemClock.uptimeMillis()
+        if (inputView == null && searchedRoot === root && now - searchedAt < 300) return null
+        searchedAt = now
+        searchedRoot = root
+        return findInputView(root).also { inputView = it }
     }
 
     private fun findInputView(v: View): View? {
@@ -398,7 +446,7 @@ object FullscreenMode {
         failedReason = why
         L.w("上半屏操作没生效：$why")
         val now = android.os.SystemClock.uptimeMillis()
-        if (now - lastFailSpoke > 10_000) {
+        if (fullWanted && now - lastFailSpoke > 10_000) {
             lastFailSpoke = now
             Speaker.speak("上半屏操作没生效，已按半屏输入处理")
         }
@@ -443,6 +491,7 @@ object FullscreenMode {
     // ---------------- 退全屏 ----------------
 
     private fun detach(why: String) {
+        if (active || layer != null) KeyboardViewHooks.cancelModuleStream()
         val was = active
         active = false
         ServiceHooks.guarded("FullscreenMode.detach.EditOptions.onKeyboardHidden") { EditOptions.onKeyboardHidden() }
@@ -479,6 +528,8 @@ object FullscreenMode {
         forcedHeight = Int.MIN_VALUE
         forcedGravity = Int.MIN_VALUE
         val dv = decor
+        inputView = null
+        searchedRoot = null
         decor = null
         dialog = null
         kbTop = 0
@@ -633,7 +684,7 @@ object FullscreenMode {
     fun keyboardTopOnScreen(): Int {
         if (!active) return -1
         val dv = decor ?: return -1
-        val v = findInputView(dv) ?: return if (kbTop > 0) {
+        val v = cachedInputView(dv) ?: return if (kbTop > 0) {
             try {
                 val loc = IntArray(2)
                 dv.getLocationOnScreen(loc)

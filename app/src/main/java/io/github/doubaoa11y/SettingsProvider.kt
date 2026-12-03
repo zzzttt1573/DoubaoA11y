@@ -65,7 +65,7 @@ class SettingsProvider : ContentProvider() {
                 val text = extras?.getString("text").orEmpty()
                 require(text.length <= 200_000)
                 val enabled = p.getBoolean("moduleOn", true) && !p.getBoolean("speakByReader", true)
-                putBoolean("accepted", enabled && SpeechEngine.speak(ctx, p, text))
+                putBoolean("accepted", enabled && SpeechEngine.speak(ctx, p, text, extras?.getBoolean("important") == true))
             }
             "warmup" -> Bundle().apply {
                 if (p.getBoolean("moduleOn", true) && !p.getBoolean("speakByReader", true)) SpeechEngine.prepare(ctx, p)

@@ -49,63 +49,53 @@ object KeyboardOps {
             Speaker.speak("现在没有候选")
             return false
         }
-        if (VirtualKeys.tapKeyNamed("空格")) {
-            L.i("全屏手势：上屏候选")
-            return true
-        }
-        Speaker.speak("没找到空格键")
-        return false
+        return Candidates.commit() == Candidates.CommitResult.COMPLETED
     }
 
-    /**
-     * 清空候选：把豆包原生引擎的拼音/组字缓冲和候选栏彻底清掉，不上屏，也不删除已上屏的正文。
-     *
-     * 实测 1.5.6 仅调 finishPreeditNative(false) 只清了编辑框组字，C++ 引擎里仍留着旧拼音。
-     * 按以下顺序逐层清理并核验引擎组字状态（isTypingInput）：
-     * 1) 引擎仍在组字时，循环调用 KeyboardJni.handleJavaBackspaceClickEvent() 逐字退掉拼音
-     *    （每次调用前都核对 isTypingInput() == true，绝不误删已上屏文字）；
-     * 2) 若仍未清空且引擎仍在组字，调用 KeyboardJni.doUpClearAction(1)（对应原生上滑清空输入 SwipeUpClearInput）；
-     * 3) 若仍未清空，模拟豆包原生“在删除键上向左滑动”清空拼音手势；
-     * 4) 手写/非拼音组字或以上都不可用时，降级调 finishPreeditNative(false) + InputConnection 清理。
-     */
+    /** 联想只点关闭按钮。1.5.8 组字使用原生滑删，旧版依次尝试上滑清空、组字退格及 preedit。 */
     fun clearCandidate(): Boolean {
-        val hasCand = Candidates.composing || Candidates.engineTyping() == true
-        if (!hasCand) {
+        val typing = Candidates.engineTyping() == true
+        val assoc = Candidates.isAssociative
+        if (!Candidates.composing && !typing) {
             Speaker.speak("现在没有候选")
             return false
         }
-        // 清理过程中屏蔽中间候选朗读和删字回显，免得打断“候选栏已清空”
+        Candidates.cancelCommit()
+        val editor = Candidates.editorSessionSeq
+        val input = Candidates.inputSeq
+        val emptySnapshot = Candidates.emptySnapshotSeq
         Candidates.suppressSpeakFor(350)
         TypingEcho.suppressDeleteFor(350)
-        var how = clearEngineComposing()
-        if (how == null) {
-            // 仅手写候选或找不到原生方法：降级清理 preedit 与编辑框
-            val preeditOk = finishPreeditOnly()
-            val ic = ic()
-            if (!preeditOk && ic == null) {
-                Speaker.speak("现在没有候选")
-                return false
-            }
-            if (!preeditOk && ic != null) {
-                try {
-                    ic.setComposingText("", 1)
-                    ic.finishComposingText()
-                } catch (t: Throwable) {
-                    L.hookError("KeyboardOps.clearCandidate.fallback", t)
-                    return false
-                }
-            }
-            how = if (preeditOk) "finishPreeditNative降级" else "InputConnection降级"
+        val dispatched = when {
+            assoc -> VirtualKeys.clickCandidateEnding()
+            ServiceHooks.hostVersion == 100508018L -> typing && VirtualKeys.swipeLeftDelete()
+            ServiceHooks.hostVersion in ConfigSpec.SUPPORTED_VERSIONS ->
+                (typing && clearLegacyComposing() != null) || finishPreeditOnly() ||
+                    (typing && ic()?.let { it.setComposingText("", 1) && it.finishComposingText() } == true)
+            else -> false
         }
-        Candidates.reset("清空候选")
-        L.i("全屏手势：清空候选（$how，剩余组字=${Candidates.engineTyping()}）")
-        // 用户反馈：上滑清空候选栏之后一点声音都没有，不知道到底清没清掉
-        Speaker.speak("候选栏已清空")
-        return true
+        if (!dispatched) { Speaker.speak("未能清空候选"); return false }
+        fun confirmed(): Boolean {
+            if (editor != Candidates.editorSessionSeq || input != Candidates.inputSeq) return false
+            return if (assoc) !VirtualKeys.candidateBarVisible() ||
+                (Candidates.emptySnapshotSeq != emptySnapshot && Candidates.current.isEmpty())
+            else (typing && Candidates.engineTyping() == false) ||
+                (Candidates.emptySnapshotSeq != emptySnapshot && Candidates.current.isEmpty())
+        }
+        fun finish() {
+            Candidates.reset("清空已确认")
+            Speaker.speak("候选栏已清空")
+        }
+        if (confirmed()) { finish(); return true }
+        main.postDelayed({
+            if (editor == Candidates.editorSessionSeq && input == Candidates.inputSeq) {
+                if (confirmed()) finish() else Speaker.speak("未能确认候选已清空")
+            }
+        }, 300)
+        return false
     }
 
-    private fun clearEngineComposing(): String? {
-        if (Candidates.engineTyping() != true) return null
+    private fun clearLegacyComposing(): String? {
         val c = JniHooks.jniClass
         val j = JniHooks.jni()
 
@@ -116,7 +106,7 @@ object KeyboardOps {
             if (upClear != null) {
                 try {
                     upClear.invoke(j, 1)
-                    if (Candidates.engineTyping() != true) return "原生doUpClearAction(1)"
+                    if (Candidates.engineTyping() == false) return "原生doUpClearAction(1)"
                     L.w("清空候选：doUpClearAction(1) 后引擎仍在组字，继续尝试退格清理")
                 } catch (t: Throwable) {
                     L.hookError("KeyboardOps.clearCandidate.upClear", t)
@@ -147,8 +137,8 @@ object KeyboardOps {
                                 prevFirst = nowFirst
                             }
                         }
-                        if (Candidates.engineTyping() != true) return "原生退格${steps}次"
-                        L.w("清空候选：handleJavaBackspaceClickEvent 执行 $steps 次后引擎仍在组字，降级模拟左滑删除键")
+                        if (Candidates.engineTyping() == false) return "原生退格${steps}次"
+                        L.w("清空候选：handleJavaBackspaceClickEvent 执行 $steps 次后引擎仍在组字，转入旧版 preedit 清理")
                     } catch (t: Throwable) {
                         L.hookError("KeyboardOps.clearCandidate.backspace", t)
                     }
@@ -156,10 +146,6 @@ object KeyboardOps {
             }
         }
 
-        // 3) 兜底：模拟豆包原生左滑删除键清空候选栏
-        if (Candidates.engineTyping() == true && VirtualKeys.swipeLeftDelete()) {
-            return "模拟左滑删除键"
-        }
         return null
     }
 

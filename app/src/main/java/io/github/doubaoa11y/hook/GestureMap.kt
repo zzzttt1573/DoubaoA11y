@@ -169,7 +169,7 @@ object GestureMap {
     )
 
     /** 上屏当前候选：先试选中的那个，不行就按空格上屏 */
-    fun commitCandidate(): Boolean = Candidates.commit() || KeyboardOps.commit()
+    fun commitCandidate(): Boolean = KeyboardOps.commit()
 
     /**
      * 这个动作做下去就退不回来（删了字、粘了东西、发出去了、候选上屏了）。

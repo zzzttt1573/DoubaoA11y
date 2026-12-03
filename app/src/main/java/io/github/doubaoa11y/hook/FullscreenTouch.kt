@@ -99,11 +99,10 @@ object FullscreenTouch {
 
     /** 全屏触摸的统一入口，所有手指事件都从这里进来 */
     fun handleTouch(root: View, ev: MotionEvent): Boolean {
-        if (!FullscreenMode.wanted || !FullscreenMode.active) return false
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN && (!FullscreenMode.wanted || !FullscreenMode.active)) return false
         if (VirtualKeys.injecting) return false
         val action = ev.actionMasked
-        val panelOpen = if (action == MotionEvent.ACTION_DOWN) TatansBridge.panelOpen() else TatansBridge.panelOpenFast()
-        if (panelOpen) return false
+        if (action == MotionEvent.ACTION_DOWN && TatansBridge.panelOpen()) return false
         if (action == MotionEvent.ACTION_DOWN) {
             region = NONE
             twoDown = false
@@ -114,8 +113,7 @@ object FullscreenTouch {
             if (!downInKeyboard(root, ev)) {
                 // 上半屏：交给手势层
                 region = UPPER
-                FullscreenMode.onRootTouch(root, ev)
-                return true
+                return FullscreenMode.onRootTouch(root, ev)
             }
             region = KEYBOARD
         }
@@ -133,7 +131,7 @@ object FullscreenTouch {
 
         // ---- 键盘区 ----
         if (Config.typeMode == ConfigSpec.TYPE_DOUBLE_TAP) return false
-        if (ev.pointerCount >= 2 || twoDown) return twoFinger(root, ev)
+        if (!FullscreenMode.candSwipeOnly && (ev.pointerCount >= 2 || twoDown)) return twoFinger(root, ev)
 
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             region = NONE

@@ -60,8 +60,11 @@ object KeyboardState {
     private val notChinese = setOf("英文键盘", "符号键盘", "数字键盘", "数字符号键盘")
 
     /** 键盘切换后查询到类型 */
+    private var boardType: String? = null
     fun onBoard(type: String?, kbd: Int?) {
         val name = nameOf(type, kbd)
+        if (boardName != name || boardType != type) MicrosoftShuangpin.reset()
+        boardType = type
         boardName = name
         if (name !in notChinese && !name.startsWith("键盘 ")) lastChinese = name
         if (name == lastBoard) return

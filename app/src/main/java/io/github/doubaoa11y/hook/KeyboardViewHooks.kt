@@ -126,7 +126,10 @@ object KeyboardViewHooks {
 
         // ---- 触摸 ----
         Hooker.method(c, "onTouchEvent", arrayOf(MotionEvent::class.java), SafeHook("onTouchEvent", before = { p ->
-            if (A11yState.recording && CustomToolbar.editing()) {
+            val nativeContinuation = stream?.let {
+                it.owner == Owner.NATIVE && !it.toolbarEditing && it.downTime == (p.args[0] as MotionEvent).downTime
+            } == true
+            if (!nativeContinuation && A11yState.recording && CustomToolbar.editing()) {
                 p.result = true
                 return@SafeHook
             }
@@ -153,6 +156,7 @@ object KeyboardViewHooks {
                         null
                     }
                     if (v !== imeRoot) return@SafeHook
+                    if (ev.actionMasked == MotionEvent.ACTION_HOVER_ENTER) FullscreenMode.noteTouchDelivery(false)
                     if (Config.b("logTouch") && ev.actionMasked != MotionEvent.ACTION_HOVER_MOVE)
                         L.i("根悬停 ${Fmt.action(ev.action)} x=${ev.x.toInt()} y=${ev.y.toInt()} t=${ev.eventTime}")
                     // 全屏输入：上半屏是模块的手势层，先交给它
@@ -188,21 +192,15 @@ object KeyboardViewHooks {
                     null
                 }
                 if (v !== imeRoot) return@SafeHook
-                if (A11yState.recording && CustomToolbar.editing()) return@SafeHook
-                // 全屏输入：整块窗口（上半屏手势区 + 下半屏键盘）都由模块自己的一套触摸浏览处理，
-                // 不看读屏的触摸浏览是开是关。见 FullscreenTouch
-                if (FullscreenTouch.handleTouch(v, e)) {
-                    p.result = true
-                    return@SafeHook
-                }
-                // 全屏时上面已经把这次触摸判过了（让路给豆包面板、手写区、原生空格/删除的会返回 false），
-                // 不能再走一遍半屏那条路，否则同一个按下会被判两次
-                if (Config.fullscreen && FullscreenMode.active) return@SafeHook
-                // 半屏输入：下半屏键盘区域走模块的“摸键读键抬手输入”。保益/点明关了触摸浏览后
-                // 也走这里（touchMode 已把 pausedByModule 算进去），摸到键会朗读、抬手输入，
-                // 不会把触摸穿透给豆包原生（那样会丢朗读）。
-                if (!VirtualKeys.touchMode || VirtualKeys.injecting) return@SafeHook
-                if (VirtualKeys.onRootTouch(v, e)) p.result = true
+                if (VirtualKeys.injecting) return@SafeHook
+                val active = stream
+                if (active?.root === v && active.downTime == e.downTime &&
+                    (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL))
+                    p.setObjectExtra("touch.end", active)
+                if (routeTouch(v, e)) p.result = true
+            }, after = { p ->
+                val ended = p.getObjectExtra("touch.end") as? TouchStream ?: return@SafeHook
+                if (stream === ended) stream = null
             }))
 
         // 虚拟按键节点
@@ -213,6 +211,78 @@ object KeyboardViewHooks {
             }))
 
         A11yState.onChange { on -> if (on && isEmpty()) requestFullRedraw("模块启用") }
+    }
+
+    private enum class Owner { NATIVE, KEYBOARD, FULLSCREEN, CONSUME }
+    private class TouchStream(val root: View, val downTime: Long, var owner: Owner, val toolbarEditing: Boolean) {
+        var voiceKeyboard: View? = null
+    }
+    private var stream: TouchStream? = null
+
+    fun observeNativeSpace(keyboard: View?) { stream?.voiceKeyboard = keyboard }
+    fun cancelModuleStream() {
+        stream?.let { if (it.owner != Owner.NATIVE) it.owner = Owner.CONSUME }
+    }
+
+    fun endTouchWindow() {
+        stream = null
+        VirtualKeys.cancelExplore()
+        FullscreenTouch.reset()
+    }
+
+    private fun routeTouch(root: View, event: MotionEvent): Boolean {
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            if (stream != null) {
+                endTouchWindow()
+                FullscreenMode.cancelGesture()
+            }
+            FullscreenMode.noteTouchDelivery(true)
+            val editing = CustomToolbar.editing()
+            val owner = when {
+                editing -> Owner.NATIVE
+                FullscreenMode.active && FullscreenMode.wanted -> Owner.FULLSCREEN
+                VirtualKeys.touchMode -> Owner.KEYBOARD
+                else -> Owner.NATIVE
+            }
+            val next = TouchStream(root, event.downTime, owner, editing)
+            stream = next
+            val handled = try {
+                when {
+                    !editing && VirtualKeys.consumePendingDelete(root, event) -> {
+                        next.owner = Owner.CONSUME
+                        true
+                    }
+                    owner == Owner.FULLSCREEN -> FullscreenTouch.handleTouch(root, event)
+                    owner == Owner.KEYBOARD -> VirtualKeys.onRootTouch(root, event)
+                    else -> false
+                }
+            } catch (t: Throwable) {
+                next.owner = Owner.NATIVE
+                L.hookError("KeyboardViewHooks.touchDown", t)
+                ServiceHooks.guarded("KeyboardViewHooks.cancelExplore") { VirtualKeys.cancelExplore() }
+                false
+            }
+            if (!handled) next.owner = Owner.NATIVE
+            return handled
+        }
+        val active = stream ?: return false
+        if (active.root !== root || active.downTime != event.downTime) return false
+        try {
+            when (active.owner) {
+                Owner.NATIVE -> active.voiceKeyboard?.let { VirtualKeys.observeNativeSpace(it, event) }
+                Owner.KEYBOARD -> VirtualKeys.onRootTouch(root, event)
+                Owner.FULLSCREEN -> FullscreenTouch.handleTouch(root, event)
+                Owner.CONSUME -> Unit
+            }
+        } catch (t: Throwable) {
+            L.hookError("KeyboardViewHooks.routeTouch", t)
+            if (active.owner != Owner.NATIVE) {
+                active.owner = Owner.CONSUME
+                VirtualKeys.cancelExplore()
+            }
+        }
+        return active.owner != Owner.NATIVE
     }
 
     // ---------------- 绘制记录 ----------------

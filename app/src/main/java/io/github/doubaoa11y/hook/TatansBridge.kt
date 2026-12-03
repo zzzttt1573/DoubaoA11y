@@ -72,23 +72,26 @@ object TatansBridge {
     @Volatile
     private var proxyConnecting = false
     private var retryAfter = 0L
-    private val current = Rect()
-    /** 当前已向天坦读屏请求的事件屏蔽状态 */
-    private var currentSuppressed = false
-    /** 天坦读屏已生效全屏事件屏蔽（16/8192 由读屏静默丢弃，改由模块接管光标/选字/打字回声） */
-    @Volatile
-    var readerEventsSuppressed: Boolean = false
-        private set
+    @Volatile private var connGeneration = 0L
+    private var connection: ServiceConnection? = null
+    // 以下两个字段只在 worker 上访问。null 表示远端可能已经部分执行。
+    private var currentSuppressed: Boolean? = null
+    private var currentArea: Rect? = null
+    private data class Applied(val generation: Long, val area: Rect, val suppressed: Boolean)
+    @Volatile private var applied: Applied? = null
+    val readerEventsSuppressed: Boolean get() = visible && applied?.let {
+        it.generation == connGeneration && it.suppressed && desired?.second == true
+    } == true
     /** 已经发给解说的穿透区域 */
-    private val talkmanCurrent = Rect()
+    private val talkmanLastSent = Rect()
     /** 键盘窗口显示着（收起动画期间也算收起） */
-    private var visible = false
+    @Volatile private var visible = false
 
     /** 已经请求天坦把键盘区域设为穿透（手指触摸可能直接到输入法） */
-    val requested: Boolean get() = ((remote != null || viaProxy) && !current.isEmpty) || !talkmanCurrent.isEmpty
+    val requested: Boolean get() = (applied?.let { it.generation == connGeneration && !it.area.isEmpty } == true) || !talkmanLastSent.isEmpty
 
     /** 提供给天坦读屏挂 linkToDeath 的回调对象：进程意外退出时天坦读屏自动清零屏蔽状态 */
-    private val imeConnBinder = object : Binder() {
+    private fun imeConnBinder(generation: Long) = object : Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
             if (code == INTERFACE_TRANSACTION) {
                 reply?.writeString(CONN_DESCRIPTOR)
@@ -99,7 +102,7 @@ object TatansBridge {
                 reply?.writeNoException()
                 when (code) {
                     CONN_TX_GET_CLIP -> reply?.writeString("")
-                    CONN_TX_IS_SHOWN -> reply?.writeInt(if (readerEventsSuppressed) 1 else 0)
+                    CONN_TX_IS_SHOWN -> reply?.writeInt(if (generation == connGeneration && readerEventsSuppressed) 1 else 0)
                 }
                 return true
             }
@@ -129,29 +132,39 @@ object TatansBridge {
         return visible
     }
 
-    private val conn = object : ServiceConnection {
+    private fun newConnection() = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            if (connection !== this || service == null) return
+            binding = true
+            val gen = ++connGeneration
             remote = service
-            binding = false
-            if (service != null) transactSetImeConnection(service)
-            L.i("已连接天坦读屏的输入法接口")
-            ServiceHooks.guarded("TatansBridge.connected") {
-                if (!visible || !ServiceHooks.allowsPassThrough()) send(Rect(), "连接时键盘已收起")
-                else update("连接后")
+            desired = null
+            worker().post {
+                currentSuppressed = null
+                currentArea = null
+                val registered = runCatching { transactSetImeConnection(service, gen) }
+                main.post {
+                    if (gen != connGeneration || connection !== this) return@post
+                    binding = false
+                    if (registered.isFailure) {
+                        L.hookError("TatansBridge.register", registered.exceptionOrNull()!!)
+                        disconnect()
+                        retry()
+                    } else ServiceHooks.guarded("TatansBridge.connected") {
+                        if (visible && wanted()) update("连接后") else send(Rect(), "连接时撤销")
+                    }
+                }
             }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            remote = null
-            tatansDirty = true
-            readerEventsSuppressed = false
-            L.i("天坦读屏的输入法接口断开")
+            if (connection !== this) return
+            disconnect()
+            retry()
         }
 
-        override fun onBindingDied(name: ComponentName?) {
-            onServiceDisconnected(name)
-            disconnect()
-        }
+        override fun onBindingDied(name: ComponentName?) = onServiceDisconnected(name)
+        override fun onNullBinding(name: ComponentName?) = onServiceDisconnected(name)
     }
 
     fun init(c: Context) {
@@ -176,9 +189,11 @@ object TatansBridge {
         }
     }
 
+    private var talkmanUsed = false
     private var pendingRefreshWhy = ""
     private val refreshRunner = Runnable { refresh(pendingRefreshWhy) }
     private fun scheduleRefresh(why: String) {
+        if (talkmanUsed) talkmanDirty = true
         pendingRefreshWhy = why
         main.removeCallbacks(refreshRunner)
         main.postDelayed(refreshRunner, 300)
@@ -224,11 +239,11 @@ object TatansBridge {
             } else if (bound || binding || viaProxy || proxyConnecting) {
                 L.i("天坦读屏不在运行或快速打字已关（$why），撤掉穿透")
                 send(Rect(), why)
-                if (current.isEmpty && !currentSuppressed && tatansPending == null && !proxyConnecting && !tatansDirty) disconnect()
+                if (!binding && !proxyConnecting && desired == null) disconnect()
             }
             if (talkmanWanted()) {
                 update(why)
-            } else if (!talkmanCurrent.isEmpty || talkmanPending != null || talkmanDirty) {
+            } else if (!talkmanLastSent.isEmpty || talkmanPending != null || talkmanDirty) {
                 L.i("解说不在运行或快速打字已关（$why），撤掉穿透")
                 sendTalkman(Rect(), why)
             }
@@ -242,6 +257,8 @@ object TatansBridge {
         if (remote != null || binding || viaProxy || proxyConnecting) return
         val now = SystemClock.uptimeMillis()
         if (now < retryAfter) return
+        val conn = newConnection()
+        connection = conn
         try {
             binding = c.bindService(Intent(ACTION).setPackage(PKG), conn, Context.BIND_AUTO_CREATE)
             bound = binding
@@ -259,22 +276,27 @@ object TatansBridge {
         }
         // 直连失败（常见于豆包 1.5.6 等高 targetSdk 缺少 <queries> 被 Android 11+ 包可见性拦截）：
         // 自动改由模块进程 SettingsProvider 代理连接天坦读屏输入法接口。
+        connection = null
         connectViaProxy(c)
     }
 
     private fun connectViaProxy(c: Context) {
         if (proxyConnecting || viaProxy) return
         val session = ServiceHooks.generation
+        val generation = ++connGeneration
         proxyConnecting = true
         // 建连永远从空区域开始。非空区域只由主线程复核当前会话后发送。
         worker().post {
+            currentArea = null
+            currentSuppressed = null
             val res = proxyTatans(c, Rect(), false)
             main.post {
                 ServiceHooks.guarded("TatansBridge.proxyConnected") {
+                    if (generation != connGeneration) return@guarded
                     proxyConnecting = false
                     viaProxy = res?.getBoolean("bound") == true
                     if (viaProxy) {
-                        tatansDirty = res?.getBoolean("applied") != true
+                        desired = null
                         if (session != ServiceHooks.generation || !visible || !wanted()) {
                             send(Rect(), "代理连接时会话已结束")
                         } else {
@@ -319,23 +341,28 @@ object TatansBridge {
 
     private fun disconnect() {
         val oldRemote = remote
-        val wasSuppressed = currentSuppressed || readerEventsSuppressed
-        binding = false
-        remote = null
+        val oldConnection = connection
+        val wasBound = bound
         val wasProxy = viaProxy || proxyConnecting
+        connGeneration++
+        connection = null
+        binding = false
+        bound = false
+        remote = null
         viaProxy = false
         proxyConnecting = false
-        current.setEmpty()
-        currentSuppressed = false
-        readerEventsSuppressed = false
-        if (oldRemote != null && wasSuppressed) ServiceHooks.guarded("TatansBridge.disconnect") { resetTatansSuppression(oldRemote) }
-        if (wasProxy) ctx?.let { disconnectProxy(it) }
-        if (!bound) return
-        bound = false
-        try {
-            ctx?.unbindService(conn)
-        } catch (_: Throwable) {
+        desired = null
+        worker().post {
+            if (oldRemote != null && oldRemote.isBinderAlive) {
+                runCatching { resetTatansSuppression(oldRemote) }
+                runCatching { transactPassThrough(oldRemote, Rect()) }
+            }
+            if (wasBound && oldConnection != null) runCatching { ctx?.unbindService(oldConnection) }
+            currentSuppressed = null
+            currentArea = null
+            applied = null
         }
+        if (wasProxy) ctx?.let { disconnectProxy(it) }
     }
 
     private var listenedRoot: View? = null
@@ -361,6 +388,7 @@ object TatansBridge {
 
     /** 键盘显示：按键盘区域设置穿透，布局变化时跟着更新 */
     fun onShown() {
+        if (!visible) talkmanDirty = talkmanUsed
         visible = true
         refresh("键盘显示")
         val root = imeRoot()
@@ -379,10 +407,9 @@ object TatansBridge {
     fun onHidden() {
         visible = false
         ServiceHooks.guarded("TatansBridge.unlisten") { unlisten() }
-        readerEventsSuppressed = false
         ServiceHooks.guarded("TatansBridge.clear") { send(Rect(), "键盘收起", suppress = false) }
         ServiceHooks.guarded("Talkman.clear") {
-            if (!talkmanCurrent.isEmpty || talkmanPending != null || talkmanDirty) sendTalkman(Rect(), "键盘收起")
+            if (talkmanUsed) sendTalkman(Rect(), "键盘收起")
         }
     }
 
@@ -405,15 +432,14 @@ object TatansBridge {
     fun panelOpenFast(): Boolean = lastKnownPanelOpen || CustomToolbar.editing() || Panels.active() != null
 
     fun clearPassThrough(why: String) {
-        readerEventsSuppressed = false
-        if ((remote != null || viaProxy) && (!current.isEmpty || currentSuppressed)) {
+        if (remote != null || viaProxy) {
             send(Rect(), why, suppress = false)
         }
     }
 
     /** 天坦读屏在全屏且整屏穿透时启用 16/8192 事件屏蔽（面板打开、双击键盘或退出全屏立刻解除） */
     private fun wantTatansSuppress(panelOpen: Boolean): Boolean =
-        visible && ServiceHooks.allowsPassThrough() && FullscreenMode.active && FullscreenMode.wanted && A11yState.recording &&
+        visible && ServiceHooks.allowsPassThrough() && FullscreenMode.active && FullscreenMode.fullWanted && A11yState.recording &&
             VirtualKeys.keepFocus && !panelOpen
 
     @Suppress("DEPRECATION")
@@ -473,20 +499,16 @@ object TatansBridge {
             if (tatans) {
                 val suppress = wantTatansSuppress(panelOpen)
                 val tatansWant = if (suppress) tatansFullRect(ctx, want) else want
-                if (tatansDirty || tatansPending != null || tatansWant != current || suppress != currentSuppressed) {
-                    send(tatansWant, why, suppress)
-                }
+                send(tatansWant, why, suppress)
             }
-            if (talkman && (talkmanDirty || talkmanPending != null || want != talkmanCurrent)) sendTalkman(want, why)
+            if (talkman && (talkmanDirty || talkmanPending != null || want != talkmanLastSent)) sendTalkman(want, why)
         } catch (t: Throwable) {
             L.hookError("TatansBridge.update", t)
         }
     }
 
-    // current 仅表示已确认的结果。在途命令也参与比较，保证 A → B → A 会发送最后的 A。
-    private var tatansPending: Pair<Rect, Boolean>? = null
+    @Volatile private var desired: Pair<Rect, Boolean>? = null
     private var talkmanPending: Rect? = null
-    private var tatansDirty = false
     private var talkmanDirty = false
     private val retryTransmission = Runnable { refresh("传输重试") }
 
@@ -498,104 +520,93 @@ object TatansBridge {
     private fun sendTalkman(r: Rect, why: String) {
         val c = ctx ?: return
         val copy = Rect(r)
-        if (!canSeePackage(c, TALKMAN)) {
-            if (talkmanPending == copy) return
-            talkmanPending = copy
-            val session = ServiceHooks.generation
-            worker().post {
-                if (!copy.isEmpty && session != ServiceHooks.generation) return@post
-                val ok = try {
+        talkmanUsed = true
+        if (talkmanPending == copy) return
+        talkmanPending = copy
+        val session = ServiceHooks.generation
+        worker().post {
+            val ok = try {
+                val area = if (copy.isEmpty) Rect(-1, 0, 0, 0) else copy
+                c.sendBroadcast(Intent(TALKMAN_SHOW).putExtra(TALKMAN_RECT, area).setPackage(TALKMAN)
+                    .addFlags(Intent.FLAG_RECEIVER_FOREGROUND))
+                true
+            } catch (t: Throwable) {
+                L.w("解说直发失败（$why），尝试代理")
+                runCatching {
                     c.contentResolver.call(proxyUri, "talkmanPassThrough", null, Bundle().apply {
-                        putInt("left", copy.left)
-                        putInt("top", copy.top)
-                        putInt("right", copy.right)
-                        putInt("bottom", copy.bottom)
+                        putInt("left", copy.left); putInt("top", copy.top)
+                        putInt("right", copy.right); putInt("bottom", copy.bottom)
                     })?.getBoolean("applied") == true
-                } catch (t: Throwable) {
-                    L.hookError("Talkman.proxy", t)
-                    false
-                }
-                main.post {
-                    ServiceHooks.guarded("Talkman.callback") {
-                        if (talkmanPending !== copy) return@guarded
-                        talkmanPending = null
-                        talkmanDirty = !ok
-                        if (ok) talkmanCurrent.set(copy)
-                        if (!copy.isEmpty && (session != ServiceHooks.generation || !visible || !ServiceHooks.allowsPassThrough())) {
-                            sendTalkman(Rect(), "旧会话返回")
-                        } else if (!ok) retry()
-                        else if (visible && session != ServiceHooks.generation) update("新会话")
+                }.getOrDefault(false)
+            }
+            main.post {
+                ServiceHooks.guarded("Talkman.callback") {
+                    if (talkmanPending !== copy) return@guarded
+                    talkmanPending = null
+                    talkmanDirty = !ok
+                    if (ok) {
+                        talkmanLastSent.set(copy)
+                        if (why != "广播补发") main.postDelayed({
+                            if (session == ServiceHooks.generation && talkmanPending == null && talkmanLastSent == copy)
+                                sendTalkman(copy, "广播补发")
+                        }, 650)
                     }
+                    if (!copy.isEmpty && (session != ServiceHooks.generation || !visible || !ServiceHooks.allowsPassThrough())) {
+                        sendTalkman(Rect(), "旧会话返回")
+                    } else if (!ok) retry()
+                    else if (visible && session != ServiceHooks.generation) update("新会话")
                 }
             }
-            return
-        }
-        try {
-            val area = if (copy.isEmpty) Rect(-1, 0, 0, 0) else copy
-            c.sendBroadcast(Intent(TALKMAN_SHOW).putExtra(TALKMAN_RECT, area).setPackage(TALKMAN)
-                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND))
-            talkmanCurrent.set(copy)
-            talkmanDirty = false
-        } catch (t: Throwable) {
-            talkmanDirty = true
-            retry()
-            L.e("设置解说触摸穿透失败（$why）", t)
         }
     }
 
     private fun send(r: Rect, why: String, suppress: Boolean = false) {
-        if (!suppress) readerEventsSuppressed = false
         val b = remote
-        if (b == null) {
-            if (!viaProxy) return
-            val c = ctx ?: return
-            val request = Rect(r) to suppress
-            if (tatansPending == request) return
-            tatansPending = request
-            val session = ServiceHooks.generation
-            worker().post {
-                if (!request.first.isEmpty && session != ServiceHooks.generation) return@post
-                val res = proxyTatans(c, request.first, suppress)
+        val c = ctx ?: return
+        if (binding || (b == null && !viaProxy)) return
+        val request = Rect(r) to suppress
+        if (desired == request) {
+            if (r.isEmpty && !wanted() && applied?.let { it.generation == connGeneration && it.area.isEmpty && !it.suppressed } == true)
+                disconnect()
+            return
+        }
+        desired = request
+        val generation = connGeneration
+        worker().post {
+            if (generation != connGeneration || (!request.first.isEmpty && desired !== request)) return@post
+            try {
+                if (b == null) {
+                    check(proxyTatans(c, request.first, suppress)?.getBoolean("applied") == true)
+                } else if (suppress) {
+                    transactPassThrough(b, request.first)
+                    if (currentSuppressed != true) transactPerformAction(b, ACTION_IME_EXPANDED)
+                } else {
+                    // 上一条即使在主线程已过期，只要远端执行过，仍必须撤销。
+                    val needReset = currentSuppressed != false || request.first.isEmpty
+                    val reset = runCatching { if (needReset) resetTatansSuppression(b) }
+                    transactPassThrough(b, request.first)
+                    reset.getOrThrow()
+                }
+                currentSuppressed = suppress
+                currentArea = Rect(request.first)
+                applied = Applied(generation, Rect(currentArea!!), suppress)
                 main.post {
-                    ServiceHooks.guarded("TatansBridge.callback") {
-                        if (tatansPending !== request) return@guarded
-                        tatansPending = null
-                        val ok = res?.getBoolean("applied") == true
-                        tatansDirty = !ok
-                        if (ok) {
-                            current.set(request.first)
-                            currentSuppressed = suppress
-                            readerEventsSuppressed = suppress
-                        }
-                        if (!request.first.isEmpty && (session != ServiceHooks.generation || !visible || !ServiceHooks.allowsPassThrough())) {
-                            send(Rect(), "旧会话返回")
-                        } else if (!ok) retry()
-                        else if (!wanted()) disconnect()
-                        else if (visible) update("代理确认")
+                    if (generation == connGeneration && desired === request && !wanted()) disconnect()
+                }
+            } catch (t: Throwable) {
+                currentSuppressed = null
+                currentArea = null
+                applied = null
+                L.hookError("TatansBridge.send($why)", t)
+                main.post {
+                    if (generation == connGeneration && desired === request) {
+                        desired = null
+                        if (!visible) main.postDelayed({
+                            if (generation == connGeneration && !visible && desired == null) send(Rect(), "重试撤销")
+                        }, 1000) else retry()
                     }
                 }
             }
-            return
-        }
-        try {
-            if (suppress) {
-                transactPassThrough(b, r)
-                transactPerformAction(b, ACTION_IME_EXPANDED)
-            } else {
-                val area = runCatching { transactPassThrough(b, r) }
-                val reset = runCatching { if (currentSuppressed || tatansDirty || r.isEmpty) resetTatansSuppression(b) }
-                if (r.isEmpty) transactPassThrough(b, r)
-                area.getOrThrow()
-                reset.getOrThrow()
-            }
-            current.set(r)
-            currentSuppressed = suppress
-            readerEventsSuppressed = suppress
-            tatansDirty = false
-        } catch (t: Throwable) {
-            tatansDirty = true
-            retry()
-            L.e("设置天坦读屏触摸穿透失败（$why）", t)
         }
     }
 
@@ -605,17 +616,15 @@ object TatansBridge {
         collapsed.getOrThrow()
     }
 
-    private fun transactSetImeConnection(b: IBinder) {
+    private fun transactSetImeConnection(b: IBinder, generation: Long) {
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
         try {
             data.writeInterfaceToken(DESCRIPTOR)
             data.writeStrongBinder(b)
-            data.writeStrongBinder(imeConnBinder)
+            data.writeStrongBinder(imeConnBinder(generation))
             check(b.transact(TX_SET_IME_CONNECTION, data, reply, 0))
             reply.readException()
-        } catch (t: Throwable) {
-            L.hookError("TatansBridge.setImeConnection", t)
         } finally {
             data.recycle()
             reply.recycle()

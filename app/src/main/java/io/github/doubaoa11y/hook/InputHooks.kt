@@ -30,26 +30,26 @@ object InputHooks {
     }
 
     /** 上屏监听（后面阶段用来朗读上屏内容） */
-    private val commitListeners = ArrayList<() -> Unit>()
+    private val commitListeners = ArrayList<(InputConnection, String, Int) -> Unit>()
 
-    fun onCommit(l: () -> Unit) {
+    fun onCommit(l: (InputConnection, String, Int) -> Unit) {
         commitListeners.add(l)
     }
 
-    private val composingListeners = ArrayList<(String) -> Unit>()
-    private val finishListeners = ArrayList<() -> Unit>()
-    private val deleteListeners = ArrayList<() -> Unit>()
+    private val composingListeners = ArrayList<(InputConnection, String) -> Unit>()
+    private val finishListeners = ArrayList<(InputConnection) -> Unit>()
+    private val deleteListeners = ArrayList<(InputConnection) -> Unit>()
 
-    fun onComposing(l: (String) -> Unit) {
+    fun onComposing(l: (InputConnection, String) -> Unit) {
         composingListeners.add(l)
     }
 
-    fun onFinishComposing(l: () -> Unit) {
+    fun onFinishComposing(l: (InputConnection) -> Unit) {
         finishListeners.add(l)
     }
 
     /** 删字（deleteSurroundingText，或者发了个删除键）：候选栏要变了 */
-    fun onDelete(l: () -> Unit) {
+    fun onDelete(l: (InputConnection) -> Unit) {
         deleteListeners.add(l)
     }
 
@@ -154,7 +154,7 @@ object InputHooks {
             when (name) {
                 "setComposingText" -> {
                     val value = text?.toString().orEmpty()
-                    for (listener in composingListeners) try { listener(value) } catch (t: Throwable) { L.hookError("IC.composing", t) }
+                    for (listener in composingListeners) try { listener(ic, value) } catch (t: Throwable) { L.hookError("IC.composing", t) }
                     if (value.isNotBlank()) {
                         EditOptions.markTyped()
                         ClipboardNav.onTyping()
@@ -167,17 +167,17 @@ object InputHooks {
                         EditOptions.markTyped()
                         ClipboardNav.onTyping()
                     }
-                    for (listener in commitListeners) try { listener() } catch (t: Throwable) { L.hookError("IC.commit", t) }
+                    for (listener in commitListeners) try { listener(ic, value, p.args[1] as Int) } catch (t: Throwable) { L.hookError("IC.commit", t) }
                     TypingEcho.successful(ic, name, value, p.getObjectExtra(SNAPSHOT) as? TypingEcho.Snapshot)
                     if (KeyboardOps.isWatchingOrganize) KeyboardOps.onEditorTextMayHaveChanged()
                 }
                 "finishComposingText" -> {
-                    for (listener in finishListeners) try { listener() } catch (t: Throwable) { L.hookError("IC.finish", t) }
+                    for (listener in finishListeners) try { listener(ic) } catch (t: Throwable) { L.hookError("IC.finish", t) }
                     TypingEcho.successful(ic, name, "", null)
                 }
                 "deleteSurroundingText", "deleteSurroundingTextInCodePoints", "sendKeyEvent" -> {
                     if (isDeletion(name, p.args)) {
-                        for (listener in deleteListeners) try { listener() } catch (t: Throwable) { L.hookError("IC.delete", t) }
+                        for (listener in deleteListeners) try { listener(ic) } catch (t: Throwable) { L.hookError("IC.delete", t) }
                         noteDeleted()
                         TypingEcho.deleted(ic, p.getObjectExtra(SNAPSHOT) as? TypingEcho.Snapshot)
                     }

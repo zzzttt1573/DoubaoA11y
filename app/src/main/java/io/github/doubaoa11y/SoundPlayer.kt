@@ -150,6 +150,7 @@ class SoundPlayer {
         fallbackKey: String? = null,
         fallbackFile: File? = null,
         guard: (() -> Boolean)? = null,
+        missing: ((String) -> Unit)? = null,
     ) {
         runOnMain {
             if (seq != sequence) return@runOnMain
@@ -157,7 +158,15 @@ class SoundPlayer {
                 stopNow()
                 return@runOnMain
             }
+            val ready = soundIds[key]
+            if (usage == wantUsage && ready != null && ready in readyIds) {
+                stopPlaybackOnly()
+                activeStreamId = pool?.play(ready, volume, volume, 1, 0, 1f) ?: 0
+                if (activeStreamId != 0) return@runOnMain
+            }
             if (!file.isFile || file.length() <= 0L) {
+                missing?.invoke(key)
+                if (fallbackKey != null && fallbackFile != null && !fallbackFile.isFile) missing?.invoke(fallbackKey)
                 if (fallbackKey != null && fallbackFile != null && fallbackFile.isFile) {
                     playFileNow(seq, fallbackKey, fallbackFile, wantUsage, volume, preview, null, null)
                 }

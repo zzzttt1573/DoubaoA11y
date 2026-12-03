@@ -442,10 +442,18 @@ class SettingsActivity : Activity() {
         setOnCheckedChangeListener { _, checked ->
             val e = prefs.edit().putBoolean(item.key, checked)
             if (item.key == "runLog" && checked) e.putLong(LOG_SINCE, System.currentTimeMillis())
+            var needRebuild = item.key == "speakByReader"
+            if (checked && item.key == "msShuangpin" && prefs.getBoolean("sogouShuangpin", false)) {
+                e.putBoolean("sogouShuangpin", false)
+                needRebuild = true
+            } else if (checked && item.key == "sogouShuangpin" && prefs.getBoolean("msShuangpin", false)) {
+                e.putBoolean("msShuangpin", false)
+                needRebuild = true
+            }
             e.apply()
             if ((item.key == "speakByReader" && checked) || (item.key == "moduleOn" && !checked)) io.github.doubaoa11y.SpeechEngine.stop()
             send(null)
-            if (item.key == "speakByReader") rebuild()
+            if (needRebuild) rebuild()
         }
     }
 

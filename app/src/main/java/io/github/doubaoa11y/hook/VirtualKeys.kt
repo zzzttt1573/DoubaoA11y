@@ -162,7 +162,7 @@ object VirtualKeys {
             info.packageName = host.context.packageName
             info.className = KEY_CLASS
             info.setParent(host)
-            info.contentDescription = Candidates.navName(k, s.keys) ?: k.speakable()
+            info.contentDescription = keyDisplayName(k, s.keys)
             info.setBoundsInParent(Rect(k.rect))
             val loc = IntArray(2)
             host.getLocationOnScreen(loc)
@@ -250,7 +250,7 @@ object VirtualKeys {
         val e = obtain(type)
         e.packageName = host.context.packageName
         e.className = KEY_CLASS
-        e.contentDescription = Candidates.navName(k, state(host).keys) ?: k.speakable()
+        e.contentDescription = keyDisplayName(k, state(host).keys)
         e.isEnabled = true
         e.setSource(host, id)
         send(host, e)
@@ -359,12 +359,30 @@ object VirtualKeys {
             now - lastSpokenKeyAt in 0L..REPEAT_SILENT_WINDOW_MS
         lastSpokenKeyName = name
         lastSpokenKeyAt = now
-        if (!suppress) Speaker.speak(name)
+        if (!suppress) Speaker.speak(name, replaceable = true)
     }
+
+    /** 数字键盘返回右移并加 @：仅在开启 numPadSwap 且当前为数字键盘时生效 */
+    private data class NumAction(val label: String, val target: Key? = null)
+    private fun numAction(k: Key, keys: List<Key>): NumAction? {
+        if (!Config.b("numPadSwap") || KeyboardState.boardName != "数字键盘") return null
+        val name = k.mainName()
+        if (name == "百分号") {
+            val type = ViewA11yHooks.service?.currentInputEditorInfo?.inputType ?: return null
+            if (type and android.text.InputType.TYPE_MASK_CLASS == android.text.InputType.TYPE_CLASS_NUMBER) return null
+            return NumAction("艾特")
+        }
+        val other = when (name) { "点" -> "返回"; "返回" -> "点"; else -> return null }
+        if (keys.count { it.mainName() == name } != 1) return null
+        return keys.singleOrNull { it.mainName() == other }?.let { NumAction(other, it) }
+    }
+
+    private fun keyDisplayName(k: Key, keys: List<Key>): String =
+        Candidates.navName(k, keys) ?: numAction(k, keys)?.label ?: k.speakable()
 
     private fun speakKey(v: View, s: State, id: Int) {
         val k = s.keys.getOrNull(id) ?: return
-        if (liftFor(v)) speakTargetName(Candidates.navName(k, s.keys) ?: k.speakable())
+        if (liftFor(v)) speakTargetName(keyDisplayName(k, s.keys))
         else sendKeyEvent(v, id, AccessibilityEvent.TYPE_VIEW_HOVER_ENTER)
     }
 
@@ -470,6 +488,8 @@ object VirtualKeys {
 
     /** 手指下面的东西：自绘键盘上的一个键，或者一个 Java 控件（候选词、工具栏按钮） */
     private class Target(val kb: View?, val key: Key?, val view: View?, val name: String) {
+        val editor = Candidates.editorSessionSeq
+        val snapshot = Candidates.snapshotSeq
         fun same(o: Target?): Boolean = o != null &&
             (if (key != null) o.key != null && o.kb === kb && o.key.rect == key.rect
             else o.key == null && o.name == name && (o.view === view || related(o.view, view)))
@@ -548,8 +568,14 @@ object VirtualKeys {
                         tap(c.kb, c.key)
                     } else if (c.view != null) {
                         L.i("抬手点击「${c.name}」 ${c.view.javaClass.simpleName}")
-                        tapView(root, c.view)
-                        Panels.focusIfOpened(root)
+                        val item = candidateItem(root, c.view)
+                        if (item != null) {
+                            val word = Candidates.current.singleOrNull { it.isNotBlank() && containsExactText(item, it) }
+                            Candidates.commitTouched(word, c.editor, c.snapshot)
+                        } else {
+                            tapView(root, c.view)
+                            Panels.focusIfOpened(root)
+                        }
                     }
                 }
             }
@@ -860,7 +886,7 @@ object VirtualKeys {
                 val table = KeyboardViewHooks.tableOf(v) ?: return
                 val hit = table.nearest(rx - loc[0], ry - loc[1], radius) ?: return
                 if (hit.second < bestD) {
-                    val name = Candidates.navName(hit.first, table.keys()) ?: hit.first.speakable()
+                    val name = keyDisplayName(hit.first, table.keys())
                     if (name.isNotBlank()) {
                         bestD = hit.second
                         best = Target(v, hit.first, null, name)
@@ -975,7 +1001,7 @@ object VirtualKeys {
             val slop = 12f * v.resources.displayMetrics.density
             val table = KeyboardViewHooks.tableOf(v) ?: return null
             val key = table.keyAt(rx - x0, ry - y0, slop) ?: return null
-            val name = Candidates.navName(key, table.keys()) ?: key.speakable()
+            val name = keyDisplayName(key, table.keys())
             return if (name.isBlank()) null else Target(v, key, null, name)
         }
         if (Panels.isPanel(v)) {
@@ -1092,7 +1118,7 @@ object VirtualKeys {
             } catch (t: Throwable) {
                 L.hookError("VirtualKeys.tapView", t)
             }
-        }, 40)
+        }, 12)
     }
 
     private fun rootTouch(root: View, downTime: Long, action: Int, x: Float, y: Float) {
@@ -1127,8 +1153,10 @@ object VirtualKeys {
     private fun scheduleHold(v: View, k: Key) {
         val total = holdMsFor(k) ?: return
         if (!Config.b("liftToType")) return
-        // 有候选时空格是上屏用的，停留不开始语音；被映射为左移/右移的键（如回车并入右移）也不触发停留长按
+        // 有候选时空格是上屏用的，停留不开始语音；有联想词或暂存零声母 o 时删除键用于清空，停留不触发原生连续删字；
+        // 被映射为左移/右移的键（如回车并入右移）也不触发停留长按
         if (k.mainName() == "空格" && Candidates.composing) return
+        if (k.mainName() == "删除" && (Candidates.isAssociative || MicrosoftShuangpin.hasPendingZeroO())) return
         if (Candidates.navName(k, KeyboardViewHooks.tableOf(v)?.keys().orEmpty()) != null) return
         val r = Runnable {
             holdRunnable = null
@@ -1297,24 +1325,94 @@ object VirtualKeys {
     // ---------------- 合成触摸 ----------------
 
     private fun tap(v: View, k: Key) {
+        finishPendingPair()
         KeyboardOps.cancelOrganizeWatch()
         val name = k.mainName()
+        if (name == "删除" && MicrosoftShuangpin.hasPendingZeroO()) {
+            MicrosoftShuangpin.onDelete()
+            Sound.play("key")
+            return
+        }
         // 全屏：键盘区一打字，上半屏的编辑选项轮盘就回到“双击跳转行首行尾”那一项；
         // 删除键顺带看看多选是不是该退出了（选中的文本被删掉，编辑框里就没有选区了）
         if (fullscreenExplore) {
             if (name == "删除") EditActions.onKeyDelete() else EditOptions.keyTyped()
         }
         // 有候选时底行空格两侧按键切换候选，空格上屏选中的候选
-        if (Candidates.onKey(k, KeyboardViewHooks.tableOf(v)?.keys().orEmpty())) {
-            Sound.play("double")
+        val keyResult = Candidates.onKey(k, KeyboardViewHooks.tableOf(v)?.keys().orEmpty())
+        if (keyResult != Candidates.CommitResult.NATIVE_SPACE) {
+            if (keyResult == Candidates.CommitResult.COMPLETED) Sound.play("double")
             return
         }
-        // 删除键：候选栏要变了，旧的候选状态先作废，免得左右滑还能读到删掉的候选
-        if (name == "删除") {
-            Candidates.onDelete()
-            Sound.play("key")
-            press(v, k, 40)
+        val keys = KeyboardViewHooks.tableOf(v)?.keys().orEmpty()
+        numAction(k, keys)?.let { action ->
+            if (action.target != null) {
+                if (action.label == "返回") Candidates.reset("数字键盘返回")
+                press(v, action.target, 5)
+            } else if (runCatching { ViewA11yHooks.service?.currentInputConnection?.commitText("@", 1) }.getOrNull() != true) {
+                Speaker.speak("艾特未输入")
+            }
             return
+        }
+        // 删除键：有联想词（无拼音）时短按直接清空联想；有拼音时保留逐个删拼音；无候选时恢复原样删字
+        if (name == "删除") {
+            if (Candidates.isAssociative) {
+                Sound.play("key")
+                KeyboardOps.clearCandidate()
+                return
+            }
+            if (MicrosoftShuangpin.onDelete()) {
+                Sound.play("key")
+                return
+            }
+            Candidates.manualDelete()
+            Sound.play("key")
+            press(v, k, 5)
+            return
+        }
+        // 微软双拼映射（仅开启开关且在双拼键盘下生效；关闭时零开销直通）
+        val allKeys = KeyboardViewHooks.tableOf(v)?.keys().orEmpty()
+        when (val sp = MicrosoftShuangpin.onKeyTap(v, k, allKeys)) {
+            MicrosoftShuangpin.Action.Consume -> {
+                Candidates.markTyping()
+                return
+            }
+            is MicrosoftShuangpin.Action.Redirect -> {
+                val target = allKeys.firstOrNull { it.mainName().equals(sp.targetKey, ignoreCase = true) && !it.inColumn && !it.inRow }
+                if (target != null) {
+                    Candidates.markTyping()
+                    press(v, target, 5)
+                    return
+                }
+            }
+            is MicrosoftShuangpin.Action.EmitPair -> {
+                val k1 = allKeys.firstOrNull { it.mainName().equals(sp.first, ignoreCase = true) && !it.inColumn && !it.inRow }
+                val k2 = allKeys.firstOrNull { it.mainName().equals(sp.second, ignoreCase = true) && !it.inColumn && !it.inRow }
+                if (k1 != null && k2 != null) {
+                    Candidates.markTyping()
+                    // 屏蔽第 1 键的中间单字母候选朗读（避免 oj 先闪读「啊」再读「安」），第 2 键 markTyping 会立刻解除屏蔽
+                    Candidates.suppressSpeakFor(80)
+                    val generation = MicrosoftShuangpin.generation
+                    val editor = Candidates.editorSessionSeq
+                    val connection = ViewA11yHooks.service?.currentInputConnection
+                    fun valid() = generation == MicrosoftShuangpin.generation && editor == Candidates.editorSessionSeq &&
+                        connection != null && ViewA11yHooks.service?.currentInputConnection === connection &&
+                        v.isShown && v.isAttachedToWindow && A11yState.recording && enabled &&
+                        !JniHooks.isEnglish && KeyboardState.boardName == "双拼键盘"
+                    pressImmediately(v, k1)
+                    pendingPair = Runnable {
+                        if (valid()) {
+                            val target = KeyboardViewHooks.tableOf(v)?.keys()?.singleOrNull {
+                                it.mainName().equals(sp.second, true) && !it.inColumn && !it.inRow
+                            }
+                            if (target != null) { Candidates.markTyping(); pressImmediately(v, target) }
+                        }
+                    }
+                    main.postDelayed(pairRunner, 12)
+                    return
+                }
+            }
+            MicrosoftShuangpin.Action.Pass -> {}
         }
         // 打字：候选栏里接下来弹的候选归“打字”，全屏上半屏的左右滑才去动候选栏。
         // 移动光标之后弹的联想候选不算（见 Candidates.fromTyping），免得编辑文字时左右滑被吃掉。
@@ -1322,7 +1420,7 @@ object VirtualKeys {
         else if (name in nonTypingKeys) Candidates.reset("非输入键")
         // 按键音在手指摸到这个键的时候已经响过了（key_pressed，和参考实现一致），
         // 抬手输入时不再补一声，不然一次按键响两下
-        press(v, k, 40)
+        press(v, k, 5)
     }
 
     /** 最近一次输入按键、最近一次摸到新目标并朗读的时间。输入后又摸到新键，就不再读上一个键带出来的候选 */
@@ -1335,6 +1433,7 @@ object VirtualKeys {
 
     /** 上一个键输入之后，手指已经摸到别的键了 */
     fun movedOnSinceTap(): Boolean = lastAnnounce > lastKeyTap
+    fun lastAnnounceAt(): Long = lastAnnounce
 
     private fun press(v: View, k: Key, ms: Long) {
         lastKeyTap = SystemClock.uptimeMillis()
@@ -1374,7 +1473,7 @@ object VirtualKeys {
      * 返回 true 表示吞掉（豆包收不到这次触摸，按键由模块合成）。
      */
     fun onRootTouch(root: View, ev: MotionEvent): Boolean {
-        if (!enabled || !touchMode || injecting) return false
+        if (injecting || (ev.actionMasked == MotionEvent.ACTION_DOWN && (!enabled || !touchMode))) return false
         return handleRawTouch(root, ev)
     }
 
@@ -1392,10 +1491,21 @@ object VirtualKeys {
         return handleRawTouch(root, ev)
     }
 
+    fun consumePendingDelete(root: View, ev: MotionEvent): Boolean {
+        if (!A11yState.recording || !enabled || !MicrosoftShuangpin.hasPendingZeroO()) return false
+        val loc = IntArray(2)
+        root.getLocationOnScreen(loc)
+        val hit = targetAt(root, ev.x + loc[0], ev.y + loc[1])
+        if (inReaderPanel || hit?.key?.mainName() != "删除") return false
+        cancelExplore()
+        MicrosoftShuangpin.onDelete()
+        KeyboardViewHooks.cancelModuleStream()
+        speakTargetName("删除")
+        return true
+    }
+
     private fun handleRawTouch(root: View, ev: MotionEvent): Boolean {
         if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
-            passThrough = false
-            nativeVoiceKb = null
             val loc = IntArray(2)
             root.getLocationOnScreen(loc)
             downX = ev.x
@@ -1408,14 +1518,12 @@ object VirtualKeys {
             downInScroller = if (inHandwrite) inHorizontalScroller(root, rx, ry) else false
             if (inHandwrite && !downInScroller) {
                 Candidates.markHandwriting()
-                passThrough = true
                 cancelHold()
                 current = null
                 return false
             }
             if (inReaderPanel) {
                 // 豆包菜单、剪贴板、常用语：触摸浏览关着时完全用豆包原来的触摸
-                passThrough = true
                 cancelHold()
                 current = null
                 return false
@@ -1425,46 +1533,24 @@ object VirtualKeys {
             val n = t?.key?.mainName()
             val keyNav = t?.key != null && t.kb != null &&
                 Candidates.navName(t.key, KeyboardViewHooks.tableOf(t.kb)?.keys().orEmpty()) != null
-            val native = (n == "空格" && Config.b("nativeSpace") && Candidates.sel <= 0) ||
-                (n == "删除" && Config.b("nativeDelete")) ||
+            val native = (n == "空格" && Config.b("nativeSpace") && !Candidates.needsExplicitCommit) ||
+                (n == "删除" && Config.b("nativeDelete") && !Candidates.isAssociative) ||
                 ((n == "回车" || n == "发送") && Config.b("nativeEnter") && !keyNav)
             if (native) {
-                passThrough = true
                 cancelHold()
                 current = null
                 lastKeyTap = SystemClock.uptimeMillis()
                 if (n == "空格") {
-                    nativeVoiceKb = t?.kb
+                    KeyboardViewHooks.observeNativeSpace(t?.kb)
                     voiceZone = ""
                 }
                 // 删除交给豆包原生处理时，多选也该跟着退出：等原生删完再核对选区
-                if (n == "删除") EditActions.onKeyDelete()
+                if (n == "删除") { MicrosoftShuangpin.noteHostDelete(); EditActions.onKeyDelete() }
                 speakTargetName(n)
                 L.i("直接触摸：$n 交给豆包原来的处理")
                 return false
             }
         }
-        if (passThrough) {
-            nativeVoiceKb?.let { kb ->
-                // 空格交给豆包时也跟着语音区域：豆包撤回了，模块留着的中间结果也要丢掉，不然 3 秒后会上屏
-                if (ev.actionMasked == MotionEvent.ACTION_MOVE) checkVoiceZone(kb)
-                if (ev.actionMasked == MotionEvent.ACTION_UP) {
-                    checkVoiceZone(kb)
-                    if (isVoiceCancelZone(voiceZone)) {
-                        L.i("原生空格：$voiceZone")
-                        Voice.discard()
-                    }
-                }
-            }
-            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
-                if (ev.actionMasked == MotionEvent.ACTION_UP) lastKeyTap = SystemClock.uptimeMillis()
-                passThrough = false
-                nativeVoiceKb = null
-                voiceZone = ""
-            }
-            return false
-        }
-
         val hoverAction = when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> MotionEvent.ACTION_HOVER_ENTER
             MotionEvent.ACTION_MOVE -> MotionEvent.ACTION_HOVER_MOVE
@@ -1479,15 +1565,23 @@ object VirtualKeys {
         val hv = MotionEvent.obtain(ev.downTime, ev.eventTime, hoverAction, ev.x, ev.y, 0)
         return try {
             onRootHover(root, hv)
-            true
         } finally {
             hv.recycle()
         }
     }
 
-    private var passThrough = false
-    /** 空格交给豆包原生处理时的键盘视图，用来跟踪语音长按界面的区域 */
-    private var nativeVoiceKb: View? = null
+    fun observeNativeSpace(kb: View, event: MotionEvent) {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE -> checkVoiceZone(kb)
+            MotionEvent.ACTION_UP -> {
+                checkVoiceZone(kb)
+                if (isVoiceCancelZone(voiceZone)) Voice.discard()
+                lastKeyTap = SystemClock.uptimeMillis()
+                voiceZone = ""
+            }
+            MotionEvent.ACTION_CANCEL -> voiceZone = ""
+        }
+    }
 
     // 触摸浏览关着时的横向滑动（候选栏左右翻）：按下时记下来，滑得快就整串交给豆包
     private var downX = 0f
@@ -1554,23 +1648,23 @@ object VirtualKeys {
             val down = SystemClock.uptimeMillis()
             L.i("全屏手势：模拟左滑删除键（起点=${x0.toInt()},${y0.toInt()} 左滑=${dist.toInt()}px）")
             inject(v, down, MotionEvent.ACTION_DOWN, x0, y0)
-            for (step in 1..3) {
-                val x = x0 - dist * step / 3f
-                main.postDelayed({
-                    try {
-                        inject(v, down, MotionEvent.ACTION_MOVE, x, y0)
-                    } catch (t: Throwable) {
-                        L.hookError("VirtualKeys.swipeLeftDelete.move", t)
+            val editor = Candidates.editorSessionSeq
+            val input = Candidates.inputSeq
+            val ic = ViewA11yHooks.service?.currentInputConnection
+            var ended = false
+            for (step in 1..4) main.postDelayed({
+                if (!ended) ServiceHooks.guarded("VirtualKeys.swipeLeftDelete") {
+                    val valid = v.isAttachedToWindow && v.isShown && editor == Candidates.editorSessionSeq &&
+                        input == Candidates.inputSeq && ic === ViewA11yHooks.service?.currentInputConnection
+                    val action = when {
+                        !valid -> MotionEvent.ACTION_CANCEL
+                        step == 4 -> MotionEvent.ACTION_UP
+                        else -> MotionEvent.ACTION_MOVE
                     }
-                }, step * 10L)
-            }
-            main.postDelayed({
-                try {
-                    inject(v, down, MotionEvent.ACTION_UP, x0 - dist, y0)
-                } catch (t: Throwable) {
-                    L.hookError("VirtualKeys.swipeLeftDelete.up", t)
+                    ended = action != MotionEvent.ACTION_MOVE
+                    inject(v, down, action, x0 - dist * minOf(step, 3) / 3f, y0)
                 }
-            }, 40L)
+            }, step * 5L)
             true
         } catch (t: Throwable) {
             L.hookError("VirtualKeys.swipeLeftDelete", t)
@@ -1580,6 +1674,227 @@ object VirtualKeys {
 
     /** 全屏手势：点键盘窗口里的一个控件（菜单按钮这类） */
     fun tapViewOnScreen(root: View, v: View) = tapView(root, v)
+
+    private var candScrollId = 0
+    private var candEndingId = 0
+
+    private fun findCandidateScroll(root: View): View? {
+        if (candScrollId == 0) candScrollId = root.resources.getIdentifier("candidate_scroll", "id", root.context.packageName)
+        return if (candScrollId != 0) root.findViewById(candScrollId) else null
+    }
+
+    private fun candidateItem(root: View, target: View): View? {
+        val bar = findCandidateScroll(root) ?: return null
+        var child = target
+        while (child !== bar) {
+            val parent = child.parent as? View ?: return null
+            if (parent === bar) return child
+            child = parent
+        }
+        return null
+    }
+
+    private var highlightedCandView: java.lang.ref.WeakReference<View>? = null
+    private var originalForeground: android.graphics.drawable.Drawable? = null
+    private val highlightListener = object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) = Unit
+        override fun onViewDetachedFromWindow(v: View) {
+            if (highlightedCandView?.get() === v) restoreForeground()
+        }
+    }
+    private fun restoreForeground() {
+        highlightedCandView?.get()?.let {
+            it.removeOnAttachStateChangeListener(highlightListener)
+            if (it.foreground === candHighlightDrawable) it.foreground = originalForeground
+        }
+        highlightedCandView = null
+        originalForeground = null
+    }
+    private var candHighlightGen = 0
+    private var candHighlightDrawable: android.graphics.drawable.GradientDrawable? = null
+
+    private fun highlightDrawable(ctx: android.content.Context): android.graphics.drawable.GradientDrawable {
+        candHighlightDrawable?.let { return it }
+        val d = ctx.resources.displayMetrics.density
+        return android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+            cornerRadius = 8f * d
+            setColor(0x332196F3)
+            setStroke((2f * d).toInt().coerceAtLeast(2), 0xCC2196F3.toInt())
+        }.also { candHighlightDrawable = it }
+    }
+
+    /** 清除候选栏选中高亮框，防止 RecyclerView 复用控件时残留 */
+    fun clearCandidateHighlight() {
+        candHighlightGen++
+        restoreForeground()
+    }
+
+    private fun applyCandidateHighlight(rv: View, index: Int, word: String?, gen: Int) {
+        if (gen != candHighlightGen || !rv.isShown) return
+        restoreForeground()
+        var target: View? = null
+        if (!word.isNullOrBlank() && rv is android.view.ViewGroup) {
+            for (i in 0 until rv.childCount) {
+                val child = rv.getChildAt(i)
+                if (child.visibility != View.VISIBLE) continue
+                if (containsExactText(child, word)) {
+                    target = child
+                    break
+                }
+            }
+        }
+        if (target == null && word == null) {
+            try {
+                val vh = de.robv.android.xposed.XposedHelpers.callMethod(rv, "findViewHolderForAdapterPosition", index)
+                if (vh != null) {
+                    target = de.robv.android.xposed.XposedHelpers.getObjectField(vh, "itemView") as? View
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        if (target != null && target.visibility == View.VISIBLE) {
+            try {
+                originalForeground = target.foreground
+                target.foreground = highlightDrawable(target.context)
+                highlightedCandView = java.lang.ref.WeakReference(target)
+                target.addOnAttachStateChangeListener(highlightListener)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun containsExactText(v: View, word: String): Boolean {
+        if (v is android.widget.TextView && v.text?.toString()?.trim() == word) return true
+        if (v is android.view.ViewGroup) {
+            for (i in 0 until v.childCount) {
+                if (containsExactText(v.getChildAt(i), word)) return true
+            }
+        }
+        return false
+    }
+
+    /** 滑动选字时同步滚动豆包候选栏 RecyclerView，并为当前选中项叠加轻量高亮框 */
+    fun scrollCandidateBarTo(index: Int, word: String? = null) {
+        if (index < 0) return
+        val root = try {
+            ViewA11yHooks.service?.window?.window?.decorView
+        } catch (_: Throwable) {
+            null
+        } ?: return
+        val rv = findCandidateScroll(root) ?: return
+        if (!rv.isShown) return
+        var scrolled = false
+        try {
+            val lm = de.robv.android.xposed.XposedHelpers.callMethod(rv, "getLayoutManager")
+            if (lm != null) {
+                val m = de.robv.android.xposed.XposedHelpers.findMethodExactIfExists(
+                    lm.javaClass, "scrollToPositionWithOffset",
+                    Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!
+                )
+                if (m != null) {
+                    m.invoke(lm, index, 0)
+                    scrolled = true
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        if (!scrolled) {
+            try {
+                de.robv.android.xposed.XposedHelpers.callMethod(rv, "scrollToPosition", index)
+            } catch (_: Throwable) {
+            }
+        }
+        val gen = ++candHighlightGen
+        rv.post { applyCandidateHighlight(rv, index, word, gen) }
+    }
+
+    /** 清空联想：直接点击豆包候选栏右侧的 candidate_ending（清空联想按钮） */
+    fun candidateBarVisible(): Boolean {
+        val root = ViewA11yHooks.service?.window?.window?.decorView ?: return true
+        return findCandidateScroll(root)?.isShown == true
+    }
+
+    fun clickCandidateEnding(): Boolean {
+        val root = try {
+            ViewA11yHooks.service?.window?.window?.decorView
+        } catch (_: Throwable) {
+            null
+        } ?: return false
+        if (candEndingId == 0) candEndingId = root.resources.getIdentifier("candidate_ending", "id", root.context.packageName)
+        val btn = (if (candEndingId != 0) root.findViewById<View>(candEndingId) else null) ?: return false
+        if (btn.visibility != View.VISIBLE || !btn.isShown) return false
+        quietUntil = SystemClock.uptimeMillis() + 600
+        return btn.isEnabled && btn.isClickable && btn.performClick()
+    }
+
+    /** index 仅用于滚动提示。点击必须通过当前 adapter holder 和唯一词文复核。 */
+    fun clickBoundCandidate(word: String, index: Int, valid: () -> Boolean,
+        dispatch: (() -> Boolean) -> Unit, failed: () -> Unit) {
+        val root = ViewA11yHooks.service?.window?.window?.decorView
+        val rv = root?.let { findCandidateScroll(it) } as? android.view.ViewGroup
+        if (rv == null) { failed(); return }
+        fun attempt(retries: Int) {
+            if (!valid()) { failed(); return }
+            try {
+                if (!rv.isAttachedToWindow || !rv.isShown || rv.rootView !== root ||
+                    ViewA11yHooks.service?.window?.window?.decorView !== root) { failed(); return }
+                val item = (0 until rv.childCount).map { rv.getChildAt(it) }.singleOrNull {
+                    it.isShown && it.isEnabled && containsExactText(it, word)
+                }
+                if (item != null) {
+                    val position = de.robv.android.xposed.XposedHelpers.callMethod(rv, "getChildAdapterPosition", item) as Int
+                    val holder = if (position >= 0) de.robv.android.xposed.XposedHelpers.callMethod(rv,
+                        "findViewHolderForAdapterPosition", position) else null
+                    if (holder != null && de.robv.android.xposed.XposedHelpers.getObjectField(holder, "itemView") === item) {
+                        dispatch {
+                            if (item.isClickable) item.performClick()
+                            else {
+                                val now = SystemClock.uptimeMillis()
+                                fun send(action: Int): Boolean {
+                                    val ev = MotionEvent.obtain(now, now, action, item.x + item.width / 2f, item.y + item.height / 2f, 0)
+                                    return try { rv.dispatchTouchEvent(ev) } finally { ev.recycle() }
+                                }
+                                if (!send(MotionEvent.ACTION_DOWN)) false
+                                else if (valid() && item.parent === rv && containsExactText(item, word))
+                                    send(MotionEvent.ACTION_UP)
+                                else { send(MotionEvent.ACTION_CANCEL); false }
+                            }
+                        }
+                        return
+                    }
+                }
+                if (retries == 0) { failed(); return }
+                scrollCandidateBarTo(index, word)
+                main.postDelayed({ attempt(retries - 1) }, 45)
+            } catch (t: Throwable) { L.hookError("VirtualKeys.clickBoundCandidate", t); failed() }
+        }
+        attempt(3)
+    }
+
+    private var pendingPair: Runnable? = null
+    private val pairRunner = Runnable { finishPendingPair() }
+    private fun finishPendingPair() {
+        main.removeCallbacks(pairRunner)
+        val task = pendingPair
+        pendingPair = null
+        if (task != null) ServiceHooks.guarded("双拼补发") { task.run() }
+    }
+    fun pressCandidateSpace(): Boolean {
+        val (v, k) = findKey("空格") ?: return false
+        pressImmediately(v, k)
+        return true
+    }
+    private fun pressImmediately(v: View, k: Key) {
+        lastKeyTap = SystemClock.uptimeMillis()
+        val loc = IntArray(2)
+        v.getLocationOnScreen(loc)
+        val x = loc[0] + k.rect.exactCenterX()
+        val y = loc[1] + k.rect.exactCenterY()
+        val now = SystemClock.uptimeMillis()
+        inject(v, now, MotionEvent.ACTION_DOWN, x, y)
+        inject(v, now, MotionEvent.ACTION_UP, x, y)
+    }
 
     /**
      * 全屏手势的语音输入：第一次执行按下空格并一直按着（豆包开始录音），
@@ -1632,8 +1947,6 @@ object VirtualKeys {
     fun cancelExplore() {
         cancelHold()
         current = null
-        passThrough = false
-        nativeVoiceKb = null
     }
 
     fun reset() {

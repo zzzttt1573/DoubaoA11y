@@ -20,6 +20,7 @@ object ServiceHooks {
     internal var appContext: Context? = null
         private set
     private var editorIdentity: String? = null
+    private var editorConnection: android.view.inputmethod.InputConnection? = null
 
     fun install(cl: ClassLoader) {
         val c = Hooker.findClass(CLS, cl) ?: return
@@ -41,10 +42,12 @@ object ServiceHooks {
                 EditActions.onWindowHidden()
                 ClipboardNav.onKeyboardShown()
                 val identity = "${ei?.packageName}/${ei?.fieldId}/${ei?.inputType}"
-                if (editorIdentity != identity || p.args[1] != true) {
+                val ic = ViewA11yHooks.service?.currentInputConnection
+                if (editorConnection !== ic || editorIdentity != identity || p.args[1] != true) {
+                    editorConnection = ic
                     KeyboardOps.cancelOrganizeWatch()
                     Voice.onInputEnd()
-                    Candidates.reset("换输入框")
+                    Candidates.editorChanged(ei?.initialSelStart ?: -1, ei?.initialSelEnd ?: -1)
                     editorIdentity = identity
                 }
                 FullscreenMode.refresh("换输入框")
@@ -60,8 +63,7 @@ object ServiceHooks {
             val newSelEnd = a[3] as? Int ?: -1
             val candStart = a[4] as? Int ?: -1
             val candEnd = a[5] as? Int ?: -1
-            if (oldSelStart != newSelStart || oldSelEnd != newSelEnd)
-                Candidates.onExternalSelection(candStart >= 0 && candEnd >= 0)
+            Candidates.onExternalSelection(newSelStart, newSelEnd, candStart, candEnd)
             EditActions.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd)
             if (KeyboardOps.isWatchingOrganize) KeyboardOps.onEditorTextMayHaveChanged()
         }))
@@ -153,7 +155,7 @@ object ServiceHooks {
     private fun beginWindow() {
         cancelHide("显示")
         cancelFinish()
-        if (!windowShown) generation++
+        if (!windowShown) { generation++; Config.allowProbe() }
         windowShown = true
         guarded("ReaderControl.shown") { ReaderControl.shown() }
         guarded("TatansBridge.onShown") { TatansBridge.onShown() }
@@ -162,7 +164,9 @@ object ServiceHooks {
     internal fun endWindow(why: String) {
         generation++
         windowShown = false
-        FeedbackDispatcher.resetPanels()
+        editorConnection = null
+        guarded("KeyboardViewHooks.endTouchWindow") { KeyboardViewHooks.endTouchWindow() }
+        guarded("Panels.onWindowHidden") { Panels.onWindowHidden() }
         guarded("cancelSessionTasks") { sessionTasks.removeCallbacksAndMessages(null) }
         guarded("cancelHide") { cancelHide(why) }
         guarded("cancelFinish") { cancelFinish() }
@@ -175,7 +179,7 @@ object ServiceHooks {
         guarded("Speaker.stop") { Speaker.stop() }
         guarded("KeyboardOps.resetVoice") { KeyboardOps.resetVoice() }
         guarded("Voice.onInputEnd") { Voice.onInputEnd() }
-        guarded("Candidates.reset") { Candidates.reset(why) }
+        guarded("Candidates.reset") { Candidates.editorChanged() }
         guarded("VirtualKeys.reset") { VirtualKeys.reset() }
         guarded("EditPanel.close") { EditPanel.close() }
     }
@@ -234,11 +238,18 @@ object ServiceHooks {
         }
     }
 
+    var hostVersion = 0L
+        private set
+
     private fun init(service: Context) {
         val ctx = service.applicationContext ?: service
         appContext = ctx
         ensureCommandReceiver(ctx)
         if (initialized) return
+        guarded("豆包版本") {
+            @Suppress("DEPRECATION")
+            hostVersion = ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionCode.toLong()
+        }
         guarded("Config.load") { Config.load(ctx) }
         guarded("Config.pull") { Config.pull(ctx) }
         guarded("LogStore.init") { LogStore.init(ctx) }
@@ -432,6 +443,8 @@ object ServiceHooks {
             }
             if (ex.containsKey(ConfigSpec.EXTRA_CUSTOM_WORDS)) Config.setCustomWords(ex.getString(ConfigSpec.EXTRA_CUSTOM_WORDS) ?: "")
         }
+        Config.allowProbe()
+        appContext?.let { Config.pull(it) }
         LogStore.onConfig(logWasOn)
         L.i("收到设置（cmd=$cmd）：${Config.summary()}")
         TatansBridge.refresh("设置变化")

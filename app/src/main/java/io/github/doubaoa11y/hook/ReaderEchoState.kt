@@ -36,32 +36,53 @@ class CandidateOriginState {
     private var open = false
     private var residual = false
     private var moved = false
+    private var associative = false
     fun input(source: Input) {
         // 光标移动之后（例如英文键盘光标移进已有单词内部，豆包自动重新组字并弹联想），
         // 被动回调的 COMPOSING 不能解除“刚移过光标”的隔离，必须由真实按键或手写重新开启会话。
         if (moved && source == Input.COMPOSING) return
+        residual = false
         pending = source
         moved = false
+        associative = false
     }
+    fun awaitingAssociation(): Boolean = residual && !moved
     fun isMoved(): Boolean = moved
+    fun isAssociative(): Boolean = open && associative && !moved
     fun cursorMoved() { clearSession(); moved = true }
     /** 只清本次组字会话，保留 moved（防止移光标期间豆包先发空组字再重框单词时把 moved 洗掉） */
-    fun clearSession() { pending = null; open = false; residual = false }
-    fun clear() { pending = null; open = false; residual = false; moved = false }
-    fun committed() { residual = residual || open; pending = null; open = false }
+    fun clearSession() { pending = null; open = false; residual = false; associative = false }
+    fun clear() { pending = null; open = false; residual = false; moved = false; associative = false }
+    @JvmOverloads fun committed(forceResidual: Boolean = false) {
+        residual = residual || open || forceResidual
+        pending = null
+        open = false
+        associative = false
+        if (forceResidual) moved = false
+    }
     fun snapshot(hasPinyin: Boolean, hasCandidates: Boolean, engineTyping: Boolean?): Boolean {
-        if (!hasCandidates) { open = false; return false }
+        if (!hasCandidates) { open = false; associative = false; return false }
         if (moved) return false
-        val evidence = hasPinyin || pending == Input.HANDWRITING || pending == Input.COMPOSING ||
-            (pending == Input.KEY && engineTyping == true) || ((open || residual) && engineTyping == true)
-        if (!evidence) {
-            open = false
-            if (engineTyping == false) { residual = false; if (pending == Input.KEY) pending = null }
-            return false
+        val typingEvidence = hasPinyin || pending == Input.HANDWRITING || pending == Input.COMPOSING ||
+            (pending == Input.KEY && engineTyping == true) || ((open && !associative || residual) && engineTyping == true)
+        if (typingEvidence) {
+            open = true
+            associative = false
+            residual = false
+            return true
         }
-        open = true
-        residual = false
-        return true
+        // 刚上屏后（未移光标）豆包推出来的联想候选：pinyin 为空且 engineTyping=false，允许进入联想候选导航
+        val assocEvidence = !hasPinyin && engineTyping == false && (residual || (open && associative))
+        if (assocEvidence) {
+            open = true
+            associative = true
+            residual = false
+            return true
+        }
+        open = false
+        associative = false
+        if (engineTyping == false) { residual = false; if (pending == Input.KEY) pending = null }
+        return false
     }
     fun fromHandwriting(): Boolean = pending == Input.HANDWRITING
     fun isOpen(): Boolean = open && !moved
