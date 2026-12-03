@@ -57,10 +57,12 @@ object Candidates {
     @Volatile
     private var suppressSpeakUntil = 0L
     /** 必须属于当前输入会话；无拼音串仅凭手写/实际组字或按键+引擎证据兜底。 */
-    val composing: Boolean get() = origin.isOpen() && current.any { it.isNotBlank() }
+    val composing: Boolean get() = origin.isComposing() && current.any { it.isNotBlank() }
     /** 当前候选栏是否为上屏后的联想候选 */
     val isAssociative: Boolean get() = origin.isAssociative() && current.any { it.isNotBlank() }
+    /** 上半屏候选手势只在组字时接管。 */
     fun hasCandidates(): Boolean = composing
+    fun hasVisibleCandidates(): Boolean = origin.isOpen() && current.any { it.isNotBlank() }
     fun suppressSpeakFor(ms: Long) { suppressSpeakUntil = android.os.SystemClock.uptimeMillis() + ms }
     fun prev(): Boolean { if (!composing || isEnglishBoard()) return false; move(-1); return true }
     fun next(): Boolean { if (!composing || isEnglishBoard()) return false; move(1); return true }
@@ -82,13 +84,11 @@ object Candidates {
     private val incomingSnapshots = java.util.concurrent.atomic.AtomicLong()
     private var appliedSnapshot = 0L
     private var rawPositions = emptyMap<String, Int>()
-    var emptySnapshotSeq = 0L
-        private set
     private var requestSeq = 0L
     private var request: CommitRequest? = null
     private var selectionLost = false
     private var navigated = false
-    val needsExplicitCommit get() = request != null || selectionLost || sel > 0 || isAssociative
+    val needsExplicitCommit get() = composing && (request != null || selectionLost || sel > 0)
     private val connection get() = ViewA11yHooks.service?.currentInputConnection
 
     private fun failed(): CommitResult {
@@ -97,7 +97,7 @@ object Candidates {
     }
 
     fun commitTouched(word: String?, editor: Long, snapshot: Long): CommitResult {
-        if (editorSessionSeq != editor || snapshotSeq != snapshot || !composing) return failed()
+        if (editorSessionSeq != editor || snapshotSeq != snapshot || !hasVisibleCandidates()) return failed()
         if (request?.phase == Phase.DISPATCHED) return CommitResult.PENDING
         val position = current.indices.singleOrNull { current[it] == word } ?: return failed()
         cancelCommit()
@@ -108,7 +108,7 @@ object Candidates {
     }
 
     fun commit(gesture: Boolean = true, touched: Boolean = false): CommitResult {
-        if (selectionLost || !composing || appliedSnapshot != incomingSnapshots.get()) return failed()
+        if (selectionLost || !hasVisibleCandidates() || appliedSnapshot != incomingSnapshots.get()) return failed()
         val explicit = touched || sel > 0 || isAssociative
         if (!gesture && !touched && !needsExplicitCommit) return CommitResult.NATIVE_SPACE
         val i = sel.coerceAtLeast(0)
@@ -336,20 +336,6 @@ object Candidates {
         selectionLost = false
         val list = current
         if (list.isEmpty()) return
-        // 联想候选刚出现时 sel=-1（尚未选定），首次右滑直接落到第 1 项并朗读
-        if (sel < 0) {
-            sel = 0
-            VirtualKeys.scrollCandidateBarTo(0, list[0])
-            if (d < 0) {
-                Sound.play("boundary")
-                Speaker.speak("已到头，" + CharWords.candidate(list[0]))
-            } else {
-                Sound.play("scroll")
-                L.i("联想候选切换到第1个「${list[0]}」")
-                Speaker.speak(CharWords.candidate(list[0]), replaceable = true)
-            }
-            return
-        }
         val now = sel.coerceIn(0, list.size - 1)
         val n = now + d
         if (d > 0 && n >= list.size) {
@@ -507,7 +493,7 @@ object Candidates {
         if (!MicrosoftShuangpin.hasPendingZeroO() || why !in emptyPinyinReasons)
             MicrosoftShuangpin.reset()
         VirtualKeys.clearCandidateHighlight()
-        FullscreenMode.onCandidateStateChanged(false, why)
+        FullscreenMode.onCandidateStateChanged(why)
     }
 
     fun onSnapshot(args: Array<Any?>) {
@@ -549,7 +535,6 @@ object Candidates {
             list.add(raw[k])
             eng.add(e)
         }
-        if (list.isEmpty()) emptySnapshotSeq++
         val positions = mutableMapOf<String, Int>()
         for ((position, word) in raw.withIndex()) {
             positions[word] = if (word in positions || (idx?.get(position) ?: position) < 0) -1 else position
@@ -611,25 +596,9 @@ object Candidates {
                 }
             }
         }
-        FullscreenMode.onCandidateStateChanged(composing, if (origin.isAssociative()) "联想候选" else "候选快照")
+        FullscreenMode.onCandidateStateChanged(if (origin.isAssociative()) "联想候选" else "候选快照")
         if (origin.isAssociative()) {
-            // 用户已在手动左右滑浏览联想词时，云端二次刷新不再打断朗读或强行拉回第 1 项
-            if (navigated) return
-            if (!VirtualKeys.enabled || !Config.b("speakCandidate")) return
-            if (android.os.SystemClock.uptimeMillis() < suppressSpeakUntil) return
-            val first = list.firstOrNull { it.isNotBlank() } ?: return
-            val key = "assoc|$first"
-            if (key == last) return
-            last = key
-            main.removeCallbacksAndMessages(token)
-            // 豆包联想快照本身已在上屏后 110–240ms 到达，无需再人为加延迟；若期间已摸键盘继续打字则跳过
-            if (VirtualKeys.lastAnnounceAt() > lastCommitAt) {
-                L.i("已摸到键盘继续输入，跳过朗读联想首项「$first」")
-                return
-            }
-            val text = CharWords.candidate(first)
-            L.i("朗读联想首项「$first」")
-            Speaker.speak(text, replaceable = true)
+            // 纯联想态不再自动朗读联想首项，避免确认候选后多念一句干扰输入
             return
         }
         if (waiting != null && py == oldPy) return

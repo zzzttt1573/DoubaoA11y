@@ -283,47 +283,22 @@ class GestureLayer(ctx: Context) : View(ctx) {
         if (ev.pointerCount >= 2) (ev.getY(0) + ev.getY(1)) / 2f else ev.y
 
     private var candidateStream = false
-    private var candidateSnapshot = 0L
-    private var verticalCandidateSlot: Int? = null
-    private var verticalCancelled = false
-    private fun verticalCandidateAction(slot: Int): Boolean {
-        if (slot != ConfigSpec.G_SINGLE_UP && slot != ConfigSpec.G_SINGLE_DOWN) return false
-        val action = GestureMap.actionOf(slot)
-        return action == ConfigSpec.ACT_COMMIT || action == ConfigSpec.ACT_CLEAR_CANDIDATE ||
-            (Config.b("fsCandidateFirst") && Candidates.hasCandidates() && !EditActions.isSelecting)
-    }
-    private fun safeVertical(ev: MotionEvent, slot: Int): Boolean {
-        val dx = ev.x - downX
-        val dy = ev.y - downY
-        return ev.x >= 0 && ev.y >= 0 && ev.x < width && ev.y < height &&
-            kotlin.math.abs(dx) <= slop && GestureMap.singleSlide(dx, dy, slop) == slot &&
-            candidateSnapshot == Candidates.snapshotSeq
-    }
-    private var firstDirection: Int? = null
+
     private fun candidateTouch(ev: MotionEvent): Boolean {
-        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
-            downX = ev.x
-            downY = ev.y
-            firstDirection = null
-            fired = false
-            candidateSnapshot = Candidates.snapshotSeq
-            return true
-        }
-        if (ev.actionMasked == MotionEvent.ACTION_CANCEL || ev.pointerCount != 1 ||
-            ev.x < 0 || ev.y < 0 || ev.x >= width || ev.y >= height ||
-            !FullscreenMode.candSwipeOnly || candidateSnapshot != Candidates.snapshotSeq) fired = true
-        if (fired) return true
-        val dx = ev.x - downX
-        val dy = ev.y - downY
-        val dir = GestureMap.singleSlide(dx, dy, slop)
-        if (firstDirection == null) firstDirection = dir
-        if (firstDirection != null && firstDirection != dir) fired = true
-        if (!fired && dir != null) {
-            val horizontal = dir == ConfigSpec.G_SINGLE_LEFT || dir == ConfigSpec.G_SINGLE_RIGHT
-            if (!horizontal && kotlin.math.abs(dx) > slop) fired = true
-            if (!fired && (horizontal || ev.actionMasked == MotionEvent.ACTION_UP)) {
-                fired = true
-                fire(dir, "单指滑动选字")
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = ev.x
+                downY = ev.y
+                fired = false
+            }
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> fired = true
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                if (!FullscreenMode.candSwipeOnly) fired = true
+                if (!fired) {
+                    val slot = GestureMap.singleSlide(ev.x - downX, ev.y - downY, slop) ?: return true
+                    fired = true
+                    fire(slot, "单指滑动选字")
+                }
             }
         }
         return true
@@ -334,22 +309,8 @@ class GestureLayer(ctx: Context) : View(ctx) {
         if (ev.actionMasked == MotionEvent.ACTION_DOWN) candidateStream = FullscreenMode.candSwipeOnly
         if (candidateStream) return candidateTouch(ev)
         if (FullscreenMode.candSwipeOnly) return true
-        verticalCandidateSlot?.let { slot ->
-            if (ev.actionMasked != MotionEvent.ACTION_DOWN) {
-                if (ev.pointerCount != 1 || !safeVertical(ev, slot)) verticalCancelled = true
-                if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
-                    verticalCandidateSlot = null
-                    tracking = false
-                    if (!verticalCancelled && ev.actionMasked == MotionEvent.ACTION_UP) fire(slot, "单指滑动")
-                }
-                return true
-            }
-        }
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                verticalCandidateSlot = null
-                verticalCancelled = false
-                candidateSnapshot = Candidates.snapshotSeq
                 stopDragTimers()
                 downX = ev.x
                 downY = ev.y
@@ -427,18 +388,10 @@ class GestureLayer(ctx: Context) : View(ctx) {
                         val dragSlot = GestureMap.dragSlot(maxFingers, dx, dy)
                         val dragAction = GestureMap.actionOf(dragSlot)
                         val how = if (maxFingers >= 2) "双指滑动" else "单指滑动"
-                        if (maxFingers == 1 && verticalCandidateAction(slideSlot)) {
-                            verticalCandidateSlot = slideSlot
-                            verticalCancelled = !safeVertical(ev, slideSlot)
-                            return true
-                        }
-                        val immediateCandidateSlide = maxFingers == 1 && (
-                            ((slideSlot == ConfigSpec.G_SINGLE_LEFT || slideSlot == ConfigSpec.G_SINGLE_RIGHT) &&
-                                Config.b("fsCandidateFirst") &&
-                                Candidates.hasCandidates() &&
-                                !Candidates.isEnglishBoard() &&
-                                !EditActions.isSelecting)
-                        )
+                        val vertical = slideSlot == ConfigSpec.G_SINGLE_UP || slideSlot == ConfigSpec.G_SINGLE_DOWN
+                        val immediateCandidateSlide = maxFingers == 1 && Config.b("fsCandidateFirst") &&
+                            Candidates.hasCandidates() && !EditActions.isSelecting &&
+                            (vertical || !Candidates.isEnglishBoard())
                         val deferForDrag = !immediateCandidateSlide &&
                             TwoFingerTapPolicy.shouldDeferSlideForDrag(Config.b("fsDrag"), dragAction)
                         val firstDir = if (maxFingers == 1) GestureMap.singleSlideDir(slideSlot) else GestureMap.DIR_NONE
@@ -605,7 +558,7 @@ class GestureLayer(ctx: Context) : View(ctx) {
                             } else if (!still) {
                                 // 极快短划在 UP 帧才越阈时补判普通单指滑动
                                 val fastSlide = GestureMap.singleSlide(dx, dy, slop)
-                                if (fastSlide != null && (!verticalCandidateAction(fastSlide) || safeVertical(ev, fastSlide))) {
+                                if (fastSlide != null) {
                                     cancelTap()
                                     fire(fastSlide, "单指滑动")
                                 }

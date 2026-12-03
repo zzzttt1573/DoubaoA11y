@@ -62,13 +62,19 @@ public final class ReaderEchoCheck {
         check(s.awaitingAssociation()); // 上屏后的空快照先到，仍可接收本会话联想
         check(s.snapshot(false, true, false));
         check(s.isAssociative());
+        check(!s.isComposing());
+        s.input(CandidateOriginState.Input.KEY);
+        check(!s.isComposing()); // 新键按下，上一批联想不能抢占导航
+        check(s.snapshot(true, true, true) && s.isComposing());
+        s.committed();
+        check(s.snapshot(false, true, false) && s.isAssociative());
         s.cursorMoved();
         check(!s.awaitingAssociation());
         check(!s.snapshot(false, true, false)); // 移光标后迟到的云端联想失效
         check(!s.snapshot(false, true, true)); // 完整提交后不复活旧来源
         s.input(CandidateOriginState.Input.HANDWRITING);
         check(s.snapshot(false, true, null));
-        check(s.snapshot(false, true, false)); // 手写没有拼音，不等于引擎拼音模式
+        check(s.snapshot(false, true, false) && s.isComposing()); // 手写没有拼音，不等于引擎拼音模式
         s.cursorMoved();
         check(!s.snapshot(false, true, true));
         check(!s.snapshot(true, true, true)); // 移光标后旧快照不能抢回手势

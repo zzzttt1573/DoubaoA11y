@@ -362,23 +362,17 @@ object VirtualKeys {
         if (!suppress) Speaker.speak(name, replaceable = true)
     }
 
-    /** 数字键盘返回右移并加 @：仅在开启 numPadSwap 且当前为数字键盘时生效 */
-    private data class NumAction(val label: String, val target: Key? = null)
-    private fun numAction(k: Key, keys: List<Key>): NumAction? {
+    /** 仅在数字键盘上互换返回与小数点的读法和点击目标。 */
+    private fun swappedNumberKey(k: Key, keys: List<Key>): Key? {
         if (!Config.b("numPadSwap") || KeyboardState.boardName != "数字键盘") return null
         val name = k.mainName()
-        if (name == "百分号") {
-            val type = ViewA11yHooks.service?.currentInputEditorInfo?.inputType ?: return null
-            if (type and android.text.InputType.TYPE_MASK_CLASS == android.text.InputType.TYPE_CLASS_NUMBER) return null
-            return NumAction("艾特")
-        }
         val other = when (name) { "点" -> "返回"; "返回" -> "点"; else -> return null }
         if (keys.count { it.mainName() == name } != 1) return null
-        return keys.singleOrNull { it.mainName() == other }?.let { NumAction(other, it) }
+        return keys.singleOrNull { it.mainName() == other }
     }
 
     private fun keyDisplayName(k: Key, keys: List<Key>): String =
-        Candidates.navName(k, keys) ?: numAction(k, keys)?.label ?: k.speakable()
+        Candidates.navName(k, keys) ?: swappedNumberKey(k, keys)?.mainName() ?: k.speakable()
 
     private fun speakKey(v: View, s: State, id: Int) {
         val k = s.keys.getOrNull(id) ?: return
@@ -569,8 +563,10 @@ object VirtualKeys {
                     } else if (c.view != null) {
                         L.i("抬手点击「${c.name}」 ${c.view.javaClass.simpleName}")
                         val item = candidateItem(root, c.view)
-                        if (item != null) {
-                            val word = Candidates.current.singleOrNull { it.isNotBlank() && containsExactText(item, it) }
+                        val word = if (item != null && Candidates.hasVisibleCandidates()) {
+                            Candidates.current.singleOrNull { it.isNotBlank() && containsExactText(item, it) }
+                        } else null
+                        if (item != null && word != null) {
                             Candidates.commitTouched(word, c.editor, c.snapshot)
                         } else {
                             tapView(root, c.view)
@@ -1338,20 +1334,16 @@ object VirtualKeys {
         if (fullscreenExplore) {
             if (name == "删除") EditActions.onKeyDelete() else EditOptions.keyTyped()
         }
-        // 有候选时底行空格两侧按键切换候选，空格上屏选中的候选
-        val keyResult = Candidates.onKey(k, KeyboardViewHooks.tableOf(v)?.keys().orEmpty())
+        // 组字时底行空格两侧按键切换候选，空格上屏选中的候选
+        val keys = KeyboardViewHooks.tableOf(v)?.keys().orEmpty()
+        val keyResult = Candidates.onKey(k, keys)
         if (keyResult != Candidates.CommitResult.NATIVE_SPACE) {
             if (keyResult == Candidates.CommitResult.COMPLETED) Sound.play("double")
             return
         }
-        val keys = KeyboardViewHooks.tableOf(v)?.keys().orEmpty()
-        numAction(k, keys)?.let { action ->
-            if (action.target != null) {
-                if (action.label == "返回") Candidates.reset("数字键盘返回")
-                press(v, action.target, 5)
-            } else if (runCatching { ViewA11yHooks.service?.currentInputConnection?.commitText("@", 1) }.getOrNull() != true) {
-                Speaker.speak("艾特未输入")
-            }
+        swappedNumberKey(k, keys)?.let { target ->
+            if (target.mainName() == "返回") Candidates.reset("数字键盘返回")
+            press(v, target, 5)
             return
         }
         // 删除键：有联想词（无拼音）时短按直接清空联想；有拼音时保留逐个删拼音；无候选时恢复原样删字
@@ -1370,15 +1362,14 @@ object VirtualKeys {
             press(v, k, 5)
             return
         }
-        // 微软双拼映射（仅开启开关且在双拼键盘下生效；关闭时零开销直通）
-        val allKeys = KeyboardViewHooks.tableOf(v)?.keys().orEmpty()
-        when (val sp = MicrosoftShuangpin.onKeyTap(v, k, allKeys)) {
+        // 按所选双拼方案映射自然码键位。
+        when (val sp = MicrosoftShuangpin.onKeyTap(k, keys)) {
             MicrosoftShuangpin.Action.Consume -> {
                 Candidates.markTyping()
                 return
             }
             is MicrosoftShuangpin.Action.Redirect -> {
-                val target = allKeys.firstOrNull { it.mainName().equals(sp.targetKey, ignoreCase = true) && !it.inColumn && !it.inRow }
+                val target = keys.firstOrNull { it.mainName().equals(sp.targetKey, ignoreCase = true) && !it.inColumn && !it.inRow }
                 if (target != null) {
                     Candidates.markTyping()
                     press(v, target, 5)
@@ -1386,8 +1377,8 @@ object VirtualKeys {
                 }
             }
             is MicrosoftShuangpin.Action.EmitPair -> {
-                val k1 = allKeys.firstOrNull { it.mainName().equals(sp.first, ignoreCase = true) && !it.inColumn && !it.inRow }
-                val k2 = allKeys.firstOrNull { it.mainName().equals(sp.second, ignoreCase = true) && !it.inColumn && !it.inRow }
+                val k1 = keys.firstOrNull { it.mainName().equals(sp.first, ignoreCase = true) && !it.inColumn && !it.inRow }
+                val k2 = keys.firstOrNull { it.mainName().equals(sp.second, ignoreCase = true) && !it.inColumn && !it.inRow }
                 if (k1 != null && k2 != null) {
                     Candidates.markTyping()
                     // 屏蔽第 1 键的中间单字母候选朗读（避免 oj 先闪读「啊」再读「安」），第 2 键 markTyping 会立刻解除屏蔽
@@ -1453,14 +1444,14 @@ object VirtualKeys {
     }
 
     /** 送一个合成触摸事件。坐标按屏幕坐标给（豆包的语音界面用 rawX/rawY），再换算成键盘视图坐标 */
-    private fun inject(v: View, downTime: Long, action: Int, rawX: Float, rawY: Float) {
+    private fun inject(v: View, downTime: Long, action: Int, rawX: Float, rawY: Float): Boolean {
         val ev = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, rawX, rawY, 0)
         ev.source = InputDevice.SOURCE_TOUCHSCREEN
         val vl = IntArray(2)
         v.getLocationOnScreen(vl)
         ev.offsetLocation(-vl[0].toFloat(), -vl[1].toFloat())
         injecting = true
-        try {
+        return try {
             v.dispatchTouchEvent(ev)
         } finally {
             injecting = false
@@ -1636,7 +1627,7 @@ object VirtualKeys {
     }
 
     /** 模拟豆包原生“在删除键上向左滑”清空候选栏 */
-    fun swipeLeftDelete(): Boolean {
+    fun swipeLeftDelete(onDispatched: () -> Unit): Boolean {
         val (v, k) = findKey("删除") ?: return false
         return try {
             val vl = IntArray(2)
@@ -1647,10 +1638,16 @@ object VirtualKeys {
             val dist = maxOf(160f * density, k.rect.width() * 2.2f).coerceAtMost((x0 - vl[0] - 8f).coerceAtLeast(1f))
             val down = SystemClock.uptimeMillis()
             L.i("全屏手势：模拟左滑删除键（起点=${x0.toInt()},${y0.toInt()} 左滑=${dist.toInt()}px）")
-            inject(v, down, MotionEvent.ACTION_DOWN, x0, y0)
             val editor = Candidates.editorSessionSeq
             val input = Candidates.inputSeq
-            val ic = ViewA11yHooks.service?.currentInputConnection
+            val ic = ViewA11yHooks.service?.currentInputConnection ?: return false
+            fun deliver(action: Int, x: Float): Boolean = try {
+                inject(v, down, action, x, y0)
+            } catch (t: Throwable) {
+                L.hookError("VirtualKeys.swipeLeftDelete", t)
+                false
+            }
+            if (!deliver(MotionEvent.ACTION_DOWN, x0)) return false
             var ended = false
             for (step in 1..4) main.postDelayed({
                 if (!ended) ServiceHooks.guarded("VirtualKeys.swipeLeftDelete") {
@@ -1662,7 +1659,14 @@ object VirtualKeys {
                         else -> MotionEvent.ACTION_MOVE
                     }
                     ended = action != MotionEvent.ACTION_MOVE
-                    inject(v, down, action, x0 - dist * minOf(step, 3) / 3f, y0)
+                    val x = x0 - dist * minOf(step, 3) / 3f
+                    if (deliver(action, x)) {
+                        if (action == MotionEvent.ACTION_UP) onDispatched()
+                    } else if (valid) {
+                        ended = true
+                        if (action == MotionEvent.ACTION_MOVE) deliver(MotionEvent.ACTION_CANCEL, x)
+                        Speaker.speak("未能清空候选")
+                    }
                 }
             }, step * 5L)
             true

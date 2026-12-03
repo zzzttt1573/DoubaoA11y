@@ -22,6 +22,7 @@ object Config {
 
     fun setInt(key: String, v: Int) {
         if (!ConfigSpec.intDefaults.containsKey(key)) return
+        if (key == "shuangpinScheme" && ints[key] != v) MicrosoftShuangpin.reset()
         ints[key] = v
         try {
             prefs?.edit()?.putInt(key, v)?.apply()
@@ -45,6 +46,7 @@ object Config {
             val p = ctx.getSharedPreferences(ConfigSpec.PREFS_NAME, Context.MODE_PRIVATE)
             prefs = p
             // 仅补充缺省手势，不覆盖用户自定义。
+            ConfigSpec.migrateInput(p)
             ConfigSpec.migrateGestureDefaults(p)
             ConfigSpec.migrateEditOptions(p)
             applyPrefs(p)
@@ -107,6 +109,7 @@ object Config {
                 if (!b.containsKey(item.key)) continue
                 val v = b.getInt(item.key, item.default)
                 if (ints[item.key] != v) {
+                    if (item.key == "shuangpinScheme") MicrosoftShuangpin.reset()
                     ints[item.key] = v
                     changed = true
                 }
@@ -194,7 +197,7 @@ object Config {
     private val PUSH_URI = android.net.Uri.parse("content://${ConfigSpec.SETTINGS_AUTHORITY}/config")
 
     private fun noteSchemeChange(key: String, value: Boolean) {
-        if ((key == "msShuangpin" || key == "sogouShuangpin" || key == "virtualKeys" || key == "moduleOn") &&
+        if ((key == "shuangpinRemap" || key == "virtualKeys" || key == "moduleOn") &&
             values[key] != value) MicrosoftShuangpin.reset()
     }
 

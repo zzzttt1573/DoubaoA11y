@@ -1,9 +1,9 @@
 package io.github.doubaoa11y.hook
 
-import android.view.View
+import io.github.doubaoa11y.ConfigSpec
 
 /**
- * 微软双拼映射（基于豆包原生自然码双拼）。
+ * 微软及搜狗双拼映射（基于豆包原生自然码双拼）。
  *
  * 自然码与微软双拼声母完全相同，仅 3 处韵母/零声母不同：
  * 1. 零声母 O：oa/oe/oo/ol/oj/oh/ok/oz/of/og/or/ob -> 自然码 aa/ee/oo/ai/an/ah/ao/ei/en/eg/er/ou；
@@ -55,14 +55,10 @@ object MicrosoftShuangpin {
     private enum class Mode { OFF, MS, SOGOU }
 
     private fun currentMode(): Mode {
-        if (JniHooks.isEnglish) return Mode.OFF
+        if (!Config.b("shuangpinRemap") || JniHooks.isEnglish) return Mode.OFF
         val b = KeyboardState.boardName
         if (b != "双拼键盘") return Mode.OFF
-        return when {
-            Config.b("msShuangpin") -> Mode.MS
-            Config.b("sogouShuangpin") -> Mode.SOGOU
-            else -> Mode.OFF
-        }
+        return if (Config.i("shuangpinScheme") == ConfigSpec.SHUANGPIN_SOGOU) Mode.SOGOU else Mode.MS
     }
 
     private fun isActive(): Boolean = currentMode() != Mode.OFF
@@ -90,7 +86,7 @@ object MicrosoftShuangpin {
             pendingZeroO = false
             expectFinal = false
             lastInitial = '\u0000'
-            L.i("微软双拼：删除暂存零声母 o")
+            L.i("双拼：删除暂存零声母 o")
             return true
         }
         reset()
@@ -125,7 +121,7 @@ object MicrosoftShuangpin {
     /**
      * 在 VirtualKeys.tap 发送按键前介入翻译。
      */
-    fun onKeyTap(v: View, k: Key, keys: List<Key>): Action {
+    fun onKeyTap(k: Key, keys: List<Key>): Action {
         val mode = currentMode()
         if (mode == Mode.OFF) {
             if (pendingZeroO || expectFinal) reset()

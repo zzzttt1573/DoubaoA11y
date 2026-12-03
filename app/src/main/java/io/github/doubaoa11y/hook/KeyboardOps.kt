@@ -45,7 +45,7 @@ object KeyboardOps {
 
     /** 上屏：打拼音时点空格，把选中的候选写进编辑框 */
     fun commit(): Boolean {
-        if (!Candidates.composing) {
+        if (!Candidates.hasVisibleCandidates()) {
             Speaker.speak("现在没有候选")
             return false
         }
@@ -56,43 +56,34 @@ object KeyboardOps {
     fun clearCandidate(): Boolean {
         val typing = Candidates.engineTyping() == true
         val assoc = Candidates.isAssociative
-        if (!Candidates.composing && !typing) {
+        if (!Candidates.hasVisibleCandidates() && !typing) {
             Speaker.speak("现在没有候选")
             return false
         }
         Candidates.cancelCommit()
-        val editor = Candidates.editorSessionSeq
-        val input = Candidates.inputSeq
-        val emptySnapshot = Candidates.emptySnapshotSeq
         Candidates.suppressSpeakFor(350)
         TypingEcho.suppressDeleteFor(350)
+        fun finish() {
+            Candidates.reset("已派发清空候选")
+            Speaker.speak("候选栏已清空")
+        }
+        val version = ServiceHooks.hostVersion
+        if (!assoc && version in ConfigSpec.SUPPORTED_VERSIONS && version >= 100508018L) {
+            // 手势的 UP 派发后立即复位；提前复位会使后续 MOVE/UP 的输入会话校验失效。
+            if (typing && VirtualKeys.swipeLeftDelete(::finish)) return true
+            Speaker.speak("未能清空候选")
+            return false
+        }
         val dispatched = when {
             assoc -> VirtualKeys.clickCandidateEnding()
-            ServiceHooks.hostVersion == 100508018L -> typing && VirtualKeys.swipeLeftDelete()
-            ServiceHooks.hostVersion in ConfigSpec.SUPPORTED_VERSIONS ->
+            version in ConfigSpec.SUPPORTED_VERSIONS ->
                 (typing && clearLegacyComposing() != null) || finishPreeditOnly() ||
                     (typing && ic()?.let { it.setComposingText("", 1) && it.finishComposingText() } == true)
             else -> false
         }
         if (!dispatched) { Speaker.speak("未能清空候选"); return false }
-        fun confirmed(): Boolean {
-            if (editor != Candidates.editorSessionSeq || input != Candidates.inputSeq) return false
-            return if (assoc) !VirtualKeys.candidateBarVisible() ||
-                (Candidates.emptySnapshotSeq != emptySnapshot && Candidates.current.isEmpty())
-            else (typing && Candidates.engineTyping() == false) ||
-                (Candidates.emptySnapshotSeq != emptySnapshot && Candidates.current.isEmpty())
-        }
-        fun finish() {
-            Candidates.reset("清空已确认")
-            Speaker.speak("候选栏已清空")
-        }
-        if (confirmed()) { finish(); return true }
-        main.postDelayed({
-            if (editor == Candidates.editorSessionSeq && input == Candidates.inputSeq) {
-                if (confirmed()) finish() else Speaker.speak("未能确认候选已清空")
-            }
-        }, 300)
-        return false
+        finish()
+        return true
     }
 
     private fun clearLegacyComposing(): String? {

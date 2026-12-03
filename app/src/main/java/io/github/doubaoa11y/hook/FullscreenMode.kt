@@ -68,7 +68,7 @@ object FullscreenMode {
     /** 完整上半屏操作模式（用户显式开启「上半屏手势」） */
     val fullWanted: Boolean get() = Config.fullscreen && A11yState.moduleOn && A11yState.recording && !tempSuspended
 
-    /** 半屏滑动选字临时接管态：关闭上半屏手势且当前有非英文候选词时自动启用 */
+    /** 半屏滑动选字临时接管态：关闭上半屏手势且当前有非英文组字候选时自动启用 */
     val candSwipeOnly: Boolean
         get() = !Config.fullscreen && !tempSuspended &&
             (A11yState.directTouch || (rawTouchObserved && VirtualKeys.touchMode)) && A11yState.moduleOn && A11yState.recording &&
@@ -79,7 +79,7 @@ object FullscreenMode {
         if (rawTouchObserved == raw) return
         rawTouchObserved = raw
         if (!Config.fullscreen && Candidates.composing) {
-            main.post { onCandidateStateChanged(Candidates.composing, "触摸交付变化") }
+            main.post { onCandidateStateChanged("触摸交付变化") }
         }
     }
 
@@ -87,11 +87,11 @@ object FullscreenMode {
     val wanted: Boolean get() = fullWanted || candSwipeOnly
 
     /** 候选状态变化时动态挂载/撤回半屏滑动选字手势层（完整上半屏模式开启时无操作） */
-    fun onCandidateStateChanged(hasCandidates: Boolean, why: String) {
+    fun onCandidateStateChanged(why: String) {
         if (fullWanted) return
         val run = {
             if (!fullWanted) {
-                if (hasCandidates && candSwipeOnly && keyboardShown()) {
+                if (candSwipeOnly && keyboardShown()) {
                     if (!active) attach("半屏滑动选字（$why）")
                 } else if (active || layer != null) {
                     detach("半屏候选结束（$why）")

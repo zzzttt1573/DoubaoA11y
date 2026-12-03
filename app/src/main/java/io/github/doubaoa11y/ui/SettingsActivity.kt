@@ -167,6 +167,14 @@ class SettingsActivity : Activity() {
                 root.addView(note("开启符号区域停留翻页后，在数字、九键左侧符号区首尾停留可上下翻页，在符号键盘底部首尾停留可左右翻页"))
                 root.addView(heading("快速输入"))
                 addGroup(root, Group.FAST)
+                root.addView(heading("按键更改"))
+                val scheme = choice(ConfigSpec.intItems.first { it.key == "shuangpinScheme" })
+                val remap = switch(ConfigSpec.items.first { it.key == "shuangpinRemap" }) { scheme.isEnabled = it }
+                scheme.isEnabled = remap.isChecked
+                root.addView(remap, matchWidth())
+                root.addView(scheme, matchWidth())
+                root.addView(note(ConfigSpec.SHUANGPIN_HINT))
+                addKeys(root, "numPadSwap")
             }
             CANDIDATE -> {
                 addKeys(root, "charExplain", "explainMaxLen", "candidateNav", "candidateNavEnter")
@@ -435,25 +443,18 @@ class SettingsActivity : Activity() {
         }
     }
 
-    private fun switch(item: ConfigSpec.Item) = Switch(this).apply {
+    private fun switch(item: ConfigSpec.Item, onChange: ((Boolean) -> Unit)? = null) = Switch(this).apply {
         text = item.label
         isChecked = prefs.getBoolean(item.key, item.default)
         setPadding(0, pad / 2, 0, pad / 2)
         setOnCheckedChangeListener { _, checked ->
             val e = prefs.edit().putBoolean(item.key, checked)
             if (item.key == "runLog" && checked) e.putLong(LOG_SINCE, System.currentTimeMillis())
-            var needRebuild = item.key == "speakByReader"
-            if (checked && item.key == "msShuangpin" && prefs.getBoolean("sogouShuangpin", false)) {
-                e.putBoolean("sogouShuangpin", false)
-                needRebuild = true
-            } else if (checked && item.key == "sogouShuangpin" && prefs.getBoolean("msShuangpin", false)) {
-                e.putBoolean("msShuangpin", false)
-                needRebuild = true
-            }
             e.apply()
+            onChange?.invoke(checked)
             if ((item.key == "speakByReader" && checked) || (item.key == "moduleOn" && !checked)) io.github.doubaoa11y.SpeechEngine.stop()
             send(null)
-            if (needRebuild) rebuild()
+            if (item.key == "speakByReader") rebuild()
         }
     }
 

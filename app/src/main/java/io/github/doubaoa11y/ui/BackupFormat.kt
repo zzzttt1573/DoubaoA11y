@@ -43,6 +43,7 @@ object BackupFormat {
                     if (!raw.has("upperOperation")) out["upperOperation"] = true
                 }
                 key == "fsDragMs" && value == 150 -> out[key] = 200
+                key == "msShuangpin" || key == "sogouShuangpin" -> require(value is Boolean) { "开关格式错误：$key" }
                 key in booleanKeys -> { require(value is Boolean) { "开关格式错误：$key" }; out[key] = value }
                 ConfigSpec.intDefaults.containsKey(key) -> {
                     val item = ConfigSpec.intItems.first { it.key == key }
@@ -61,6 +62,12 @@ object BackupFormat {
                 }
                 else -> error("不支持的设置：$key")
             }
+        }
+        if (raw.has("msShuangpin") || raw.has("sogouShuangpin")) {
+            val ms = raw.optBoolean("msShuangpin")
+            val sogou = raw.optBoolean("sogouShuangpin")
+            if ("shuangpinRemap" !in out) out["shuangpinRemap"] = ms || sogou
+            if ("shuangpinScheme" !in out) out["shuangpinScheme"] = ConfigSpec.legacyShuangpinScheme(ms, sogou)
         }
         val words = if (root.has("customWords")) root.get("customWords").also {
             require(it is String && it.length <= 200000) { "自定义解释词格式错误或过长" }

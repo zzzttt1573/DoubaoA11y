@@ -9,8 +9,8 @@ package io.github.doubaoa11y
  */
 object ConfigSpec {
     /** 模块自己的版本（build.gradle.kts 从这里读） */
-    const val MODULE_VERSION_CODE = 55
-    const val MODULE_VERSION_NAME = "3.2.0"
+    const val MODULE_VERSION_CODE = 56
+    const val MODULE_VERSION_NAME = "3.2.1"
 
     const val TARGET_PACKAGE = "com.bytedance.android.doubaoime"
     /** 已适配的豆包版本：版本号 -> 版本名 */
@@ -68,7 +68,16 @@ object ConfigSpec {
     const val SETTINGS_PREFS = "settings"
 
     /** 设置页里的分组；FIXED 不显示，永远用默认值 */
-    enum class Group { MAIN, LOG, INPUT, HOLD, FAST, CANDIDATE, STATE, VIBRATE, VOICE, GESTURE, INTERNAL, DEBUG, FIXED }
+    enum class Group { MAIN, LOG, INPUT, KEY_CHANGES, HOLD, FAST, CANDIDATE, STATE, VIBRATE, VOICE, GESTURE, INTERNAL, DEBUG, FIXED }
+
+    const val SHUANGPIN_MS = 0
+    const val SHUANGPIN_SOGOU = 1
+    const val SHUANGPIN_HINT = "请先在豆包输入法内选择自然码双拼。\n" +
+        "微软双拼为：零声母用 o，oa、oe、oo、ol、oj、oh、ok、oz、of、og、or、ob 依次对应 a、e、o、ai、an、ang、ao、ei、en、eng、er、ou。n、l 后用 y 输入 ü（对应自然码 v）；n、l、j、q、x、y 后用 v 输入 üe（对应自然码 t）；韵母 ing 用 z 左侧的分号或分词键（对应自然码 y）。\n" +
+        "搜狗双拼为：零声母 o 的规则同上，其余键位沿用自然码，ü 用 v、üe 用 t、ing 用 y。"
+
+    fun legacyShuangpinScheme(ms: Boolean, sogou: Boolean) =
+        if (sogou && !ms) SHUANGPIN_SOGOU else SHUANGPIN_MS
 
     class Item(val key: String, val label: String, val default: Boolean, val group: Group, val hint: String = "")
 
@@ -101,13 +110,10 @@ object ConfigSpec {
             "提示：打开 1 小时后自动关闭"),
         Item("logText", "日志包含输入的文字", false, Group.LOG,
             "提示：默认把打的字和语音识别的文字换成星号。排查语音、候选的问题时，作者可能会请你打开"),
+        Item("shuangpinRemap", "双拼键位更改", false, Group.KEY_CHANGES),
+        Item("numPadSwap", "数字键盘返回与小数点换位", false, Group.KEY_CHANGES,
+            "开启后，小数点在 0 左侧，返回键在 0 右侧。"),
         // 延迟调整
-        Item("msShuangpin", "微软双拼映射", false, Group.INPUT,
-            "提示：豆包需选择自然码双拼；开启后按微软双拼键位输入（零声母用 O，ü 用 Y，ing 用 Z 左侧的分号/分词键）；与搜狗双拼映射互斥，都关闭恢复自然码"),
-        Item("sogouShuangpin", "搜狗双拼映射", false, Group.INPUT,
-            "提示：豆包需选择自然码双拼；开启后按搜狗双拼键位输入（零声母统一用 O，其余与自然码一致）；与微软双拼映射互斥，都关闭恢复自然码"),
-        Item("numPadSwap", "数字键盘返回右移并加艾特", false, Group.INPUT,
-            "提示：开启后数字键盘下“返回”移到 0 右侧、“点”移到 0 左侧，左侧“百分号”改为输入 @；关闭恢复原样"),
         Item("symbolScroll", "符号区域停留翻页", true, Group.HOLD),
         // 快速输入（触摸直接到键盘时）
         Item("tatansFast", "快速输入", true, Group.FAST,
@@ -122,9 +128,9 @@ object ConfigSpec {
         // 候选词解释
         Item("charExplain", "字词解释", true, Group.CANDIDATE),
         Item("candidateNav", "按键切换候选", true, Group.CANDIDATE,
-            "提示：有候选字时，底行空格左侧按键变为左移、右侧按键变为右移，空格上屏"),
+            "提示：拼音或手写组字有候选时，底行空格左侧按键变为左移、右侧按键变为右移，空格上屏"),
         Item("candidateNavEnter", "回车键并入右移候选", false, Group.CANDIDATE,
-            "提示：开启后有候选字时，回车/发送键也变为右移；关闭时保留回车/发送原功能"),
+            "提示：开启后，组字有候选时回车/发送键也变为右移；关闭时保留回车/发送原功能"),
         // 键盘状态提示
         Item("announceMode", "切换键盘类型、大小写状态时提示", true, Group.STATE),
         Item("announceOnShow", "键盘弹出时朗读键盘类型", true, Group.STATE),
@@ -564,6 +570,13 @@ object ConfigSpec {
 
     fun migrateInput(prefs: android.content.SharedPreferences) {
         val editor = prefs.edit()
+        if (prefs.contains("msShuangpin") || prefs.contains("sogouShuangpin")) {
+            val ms = prefs.getBoolean("msShuangpin", false)
+            val sogou = prefs.getBoolean("sogouShuangpin", false)
+            if (!prefs.contains("shuangpinRemap")) editor.putBoolean("shuangpinRemap", ms || sogou)
+            if (!prefs.contains("shuangpinScheme")) editor.putInt("shuangpinScheme", legacyShuangpinScheme(ms, sogou))
+            editor.remove("msShuangpin").remove("sogouShuangpin")
+        }
         if (prefs.getInt("typeMode", TYPE_LIFT) == TYPE_FULLSCREEN) {
             editor.putInt("typeMode", TYPE_LIFT).putBoolean("upperOperation", true)
             if (!prefs.contains("screenToolbar")) editor.putBoolean("screenToolbar", true)
@@ -580,6 +593,9 @@ object ConfigSpec {
 
     private val soundChoices = listOf(0 to "按键音", 1 to "边界或失败音", 2 to "手势音", 3 to "双击音", 4 to "翻页音", 5 to "语音开始音")
     val intItems = listOf(
+        IntItem("shuangpinScheme", "双拼方案", SHUANGPIN_MS, listOf(
+            SHUANGPIN_MS to "微软双拼", SHUANGPIN_SOGOU to "搜狗双拼",
+        ), Group.KEY_CHANGES),
         IntItem("sfxKey", "按键音效", 0, soundChoices, Group.STATE),
         IntItem("sfxFail", "错误音效", 1, soundChoices, Group.STATE),
         IntItem("sfxGesture", "手势音效", 2, soundChoices, Group.STATE),

@@ -41,6 +41,7 @@ class CandidateOriginState {
         // 光标移动之后（例如英文键盘光标移进已有单词内部，豆包自动重新组字并弹联想），
         // 被动回调的 COMPOSING 不能解除“刚移过光标”的隔离，必须由真实按键或手写重新开启会话。
         if (moved && source == Input.COMPOSING) return
+        if (associative) open = false // 等待本次输入的快照，旧联想不能变成组字候选
         residual = false
         pending = source
         moved = false
@@ -71,7 +72,7 @@ class CandidateOriginState {
             residual = false
             return true
         }
-        // 刚上屏后（未移光标）豆包推出来的联想候选：pinyin 为空且 engineTyping=false，允许进入联想候选导航
+        // 刚上屏后（未移光标）豆包推出来的联想候选：pinyin 为空且 engineTyping=false，保留联想词供朗读和直接点选
         val assocEvidence = !hasPinyin && engineTyping == false && (residual || (open && associative))
         if (assocEvidence) {
             open = true
@@ -86,6 +87,7 @@ class CandidateOriginState {
     }
     fun fromHandwriting(): Boolean = pending == Input.HANDWRITING
     fun isOpen(): Boolean = open && !moved
+    fun isComposing(): Boolean = isOpen() && !associative
 }
 
 /**
