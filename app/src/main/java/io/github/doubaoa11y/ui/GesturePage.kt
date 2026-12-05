@@ -5,13 +5,14 @@ import android.widget.LinearLayout
 import io.github.doubaoa11y.ConfigSpec
 
 /**
- * 全屏与手势设置页。极简：只列手势和它绑定的动作，不写任何说明文字。
+ * 上半屏手势设置页。
  */
 object GesturePage {
     fun fill(a: SettingsActivity, root: LinearLayout) {
-        a.addKeysNoHint(root, "upperOperation", "gestureSensitivity")
+        a.addKeysNoHint(root, "upperGestureMode")
 
-        root.addView(a.heading("手势朗读"))
+        root.addView(a.heading("手势操作与朗读"))
+        a.addKeys(root, "fsAssociateCandidate")
         a.addKeysNoHint(root, "fsCursorExplainWord", "fsCursorExplainLetter", "fsBoundarySpeakMode")
 
         root.addView(a.heading("编辑菜单"))
@@ -19,25 +20,10 @@ object GesturePage {
             a.startActivity(Intent(a, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_PAGE, SettingsActivity.EDITOPTS))
         })
 
-        // 单指、单指往返、单指折线、双指、拖动，直接排下来，每组一个标题
         root.addView(a.heading("单指"))
         a.addKeysNoHint(
             root,
             *ConfigSpec.GESTURE_SLOTS.filter { it.first in 0..ConfigSpec.G_SINGLE_DOWN }
-                .map { ConfigSpec.gestureKey(it.first) }.toTypedArray(),
-        )
-
-        root.addView(a.heading("单指往返"))
-        a.addKeysNoHint(
-            root,
-            *ConfigSpec.GESTURE_SLOTS.filter { it.first in ConfigSpec.G_LEFT_RIGHT..ConfigSpec.G_DOWN_UP }
-                .map { ConfigSpec.gestureKey(it.first) }.toTypedArray(),
-        )
-
-        root.addView(a.heading("单指折线"))
-        a.addKeysNoHint(
-            root,
-            *ConfigSpec.GESTURE_SLOTS.filter { it.first in ConfigSpec.G_UP_LEFT..ConfigSpec.G_RIGHT_DOWN }
                 .map { ConfigSpec.gestureKey(it.first) }.toTypedArray(),
         )
 

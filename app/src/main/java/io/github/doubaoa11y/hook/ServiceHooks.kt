@@ -307,7 +307,7 @@ object ServiceHooks {
         if (intent.hasExtra(key)) putLong(key, intent.getLongExtra(key, -1))
         putInt("moduleVersion", ConfigSpec.MODULE_VERSION_CODE)
         putBoolean("active", VirtualKeys.enabled)
-        putBoolean("sync_upperOperation", Config.b("upperOperation"))
+        putInt("sync_upperGestureMode", Config.upperMode)
         for (key in ConfigSpec.TOOLBAR_TOGGLE_KEYS) putBoolean("sync_$key", Config.b(key))
     }
 
@@ -407,12 +407,12 @@ object ServiceHooks {
         val cmd = intent.getStringExtra(ConfigSpec.EXTRA_CMD)
         val logWasOn = Config.b("runLog")
         if (cmd == ConfigSpec.CMD_RESET) {
-            Config.clearDirty("upperOperation")
+            Config.clearDirty("upperGestureMode")
             for (k in ConfigSpec.TOOLBAR_TOGGLE_KEYS) Config.clearDirty(k)
             Config.clearDirty("toolbarCustomOrder")
             Config.reset()
         }
-        val imeSyncKeys = (listOf("upperOperation") + ConfigSpec.TOOLBAR_TOGGLE_KEYS).toSet()
+        val imeSyncKeys = ConfigSpec.TOOLBAR_TOGGLE_KEYS.toSet()
         if (ex != null) {
             for (item in ConfigSpec.items) {
                 if (!ex.containsKey(item.key)) continue
@@ -427,7 +427,16 @@ object ServiceHooks {
                 Config.set(item.key, ex.getBoolean(item.key, item.default))
             }
             for (item in ConfigSpec.intItems) {
-                if (ex.containsKey(item.key)) Config.setInt(item.key, ex.getInt(item.key, item.default))
+                if (!ex.containsKey(item.key)) continue
+                if (item.key == "upperGestureMode") {
+                    if (cmd == ConfigSpec.CMD_STATUS && Config.isDirty(item.key)) {
+                        Config.setUpperModeFromIme(appContext, Config.upperMode)
+                        continue
+                    } else if (cmd != ConfigSpec.CMD_STATUS) {
+                        Config.clearDirty(item.key)
+                    }
+                }
+                Config.setInt(item.key, ex.getInt(item.key, item.default))
             }
             for (item in ConfigSpec.strItems) {
                 if (!ex.containsKey(item.key)) continue

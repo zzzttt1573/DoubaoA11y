@@ -131,7 +131,7 @@ class SettingsActivity : Activity() {
         VOICE -> "语音播报"
         SOUND -> "自定义音效"
         SOUND_IMPORT -> "导入音频"
-        GESTURE -> "上半屏操作与手势"
+        GESTURE -> "上半屏手势"
         EDITOPTS -> "自定义编辑菜单"
         SENTENCE_SYMBOLS -> "自定义分隔符号"
         WORDS -> "自定义解释词"
@@ -574,8 +574,8 @@ class SettingsActivity : Activity() {
     fun restoreGestureDefaults() {
         val e = prefs.edit()
         for ((slot, _) in ConfigSpec.GESTURE_SLOTS) e.putInt(ConfigSpec.gestureKey(slot), ConfigSpec.gestureDefault(slot))
-        for (key in listOf("upperOperation", "fsDrag", "fsHaptic", "fsSpeakAction", "fsSpeakChar", "fsCandidateFirst")) e.remove(key)
-        e.remove("gestureSensitivity").remove("fsDragMs").remove("sentenceSymbols").remove(ConfigSpec.EDIT_OPTIONS_KEY).apply()
+        for (key in listOf("upperGestureMode", "fsDrag", "fsAssociateCandidate", "fsHaptic", "fsSpeakAction", "fsSpeakChar", "fsCandidateFirst")) e.remove(key)
+        e.remove("fsDragMs").remove("sentenceSymbols").remove(ConfigSpec.EDIT_OPTIONS_KEY).apply()
         send(null); build()
     }
     fun textField(root: LinearLayout, label: String, key: String, hint: String) {

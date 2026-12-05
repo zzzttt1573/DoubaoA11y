@@ -37,19 +37,11 @@ object FullscreenTouch {
 
     private val main = Handler(Looper.getMainLooper())
 
-    /** 判“有没有滑动”的距离：跟手势灵敏度一起缩放（和 GestureLayer 保持同一套手感） */
-    private val slop: Float
-        get() = maxOf(
-            18f * density * when (Config.i("gestureSensitivity").coerceIn(0, 2)) {
-                0 -> 1.45f
-                2 -> 0.55f
-                else -> 1f
-            },
-            18f * density,
-        )
+    /** 判“有没有滑动”的距离：固定 18dp 阈值 */
+    private val slop: Float get() = 18f * density
 
     private val twoDoubleGapMs: Long
-        get() = TwoFingerTapPolicy.doubleGapMs(Config.i("gestureSensitivity").coerceIn(0, 2))
+        get() = TwoFingerTapPolicy.doubleGapMs(1)
 
     // 键盘区双指手势
     private var twoTapPending = false
@@ -131,7 +123,7 @@ object FullscreenTouch {
 
         // ---- 键盘区 ----
         if (Config.typeMode == ConfigSpec.TYPE_DOUBLE_TAP) return false
-        if (!FullscreenMode.candSwipeOnly && (ev.pointerCount >= 2 || twoDown)) return twoFinger(root, ev)
+        if (ev.pointerCount >= 2 || twoDown) return twoFinger(root, ev)
 
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             region = NONE

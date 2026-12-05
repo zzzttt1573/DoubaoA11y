@@ -156,7 +156,6 @@ object KeyboardViewHooks {
                         null
                     }
                     if (v !== imeRoot) return@SafeHook
-                    if (ev.actionMasked == MotionEvent.ACTION_HOVER_ENTER) FullscreenMode.noteTouchDelivery(false)
                     if (Config.b("logTouch") && ev.actionMasked != MotionEvent.ACTION_HOVER_MOVE)
                         L.i("根悬停 ${Fmt.action(ev.action)} x=${ev.x.toInt()} y=${ev.y.toInt()} t=${ev.eventTime}")
                     // 全屏输入：上半屏是模块的手势层，先交给它
@@ -237,7 +236,6 @@ object KeyboardViewHooks {
                 endTouchWindow()
                 FullscreenMode.cancelGesture()
             }
-            FullscreenMode.noteTouchDelivery(true)
             val editing = CustomToolbar.editing()
             val owner = when {
                 editing -> Owner.NATIVE

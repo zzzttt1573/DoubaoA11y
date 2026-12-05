@@ -93,7 +93,6 @@ object ConfigSpec {
     )
 
     val items = listOf(
-        Item("upperOperation", "上半屏手势", false, Group.GESTURE),
         Item("screenToolbar", "工具栏显示上半屏手势", false, Group.INTERNAL),
         Item("editToolbar", "工具栏显示编辑模式", false, Group.INTERNAL),
         Item("clearToolbar", "工具栏显示清空编辑框", false, Group.INTERNAL),
@@ -155,6 +154,8 @@ object ConfigSpec {
             "提示：每做一个手势震一下，动作做不了时震两下并说明原因"),
         Item("fsDrag", "启用拖动手势", false, Group.GESTURE,
             "提示：按住不放往一个方向拖动，按设定的间隔反复执行这个方向的动作，适合连续移动光标、连续删字"),
+        Item("fsAssociateCandidate", "使用候选词手势选择联想词", false, Group.GESTURE,
+            "提示：默认单指左右滑动移动，下滑上屏，上滑清空。开启后可使用该手势操作联想词"),
         Item("fsSpeakAction", "执行手势后朗读结果", true, Group.FIXED,
             "提示：关掉后手势照做，只是不读“已删除”“行尾”这类结果提示"),
         Item("fsSpeakChar", "移动光标时朗读字词", true, Group.FIXED,
@@ -212,10 +213,20 @@ object ConfigSpec {
     const val TYPE_DOUBLE_TAP = 1
     const val TYPE_FULLSCREEN = 2
 
-    // ---------------- 全屏手势 ----------------
+    // ---------------- 上半屏手势 ----------------
     //
-    // 单指、双指各有单击/双击/上下左右滑动，外加单指往返/折线手势（12 个）和八个拖动手势。
+    // 单指、双指各有单击/双击/上下左右滑动，外加八个拖动手势。
     // 注意：0..19 的编号与键名保持不变，兼容旧版本已保存的手势设置。
+
+    const val UPPER_OFF = 0
+    const val UPPER_CANDIDATES = 1
+    const val UPPER_ON = 2
+
+    fun upperModeLabel(mode: Int): String = when (mode) {
+        UPPER_CANDIDATES -> "仅在有候选字时"
+        UPPER_ON -> "开启"
+        else -> "关闭"
+    }
 
     const val G_SINGLE_TAP = 0
     const val G_SINGLE_DOUBLE_TAP = 1
@@ -238,22 +249,6 @@ object ConfigSpec {
     const val G_DRAG2_DOWN = 18
     const val G_DOUBLE_SINGLE_TAP = 19
 
-    // 单指往返手势（4 个）
-    const val G_LEFT_RIGHT = 20
-    const val G_RIGHT_LEFT = 21
-    const val G_UP_DOWN = 22
-    const val G_DOWN_UP = 23
-
-    // 单指直角折线手势（8 个）
-    const val G_UP_LEFT = 24
-    const val G_UP_RIGHT = 25
-    const val G_DOWN_LEFT = 26
-    const val G_DOWN_RIGHT = 27
-    const val G_LEFT_UP = 28
-    const val G_LEFT_DOWN = 29
-    const val G_RIGHT_UP = 30
-    const val G_RIGHT_DOWN = 31
-
     /** 手势槽的顺序（设置页按这个顺序列） */
     val GESTURE_SLOTS: List<Pair<Int, String>> = listOf(
         G_SINGLE_TAP to "单指单击",
@@ -262,18 +257,6 @@ object ConfigSpec {
         G_SINGLE_RIGHT to "单指右滑",
         G_SINGLE_UP to "单指上滑",
         G_SINGLE_DOWN to "单指下滑",
-        G_LEFT_RIGHT to "左滑再右滑",
-        G_RIGHT_LEFT to "右滑再左滑",
-        G_UP_DOWN to "上滑再下滑",
-        G_DOWN_UP to "下滑再上滑",
-        G_UP_LEFT to "上滑再左滑",
-        G_UP_RIGHT to "上滑再右滑",
-        G_DOWN_LEFT to "下滑再左滑",
-        G_DOWN_RIGHT to "下滑再右滑",
-        G_LEFT_UP to "左滑再上滑",
-        G_LEFT_DOWN to "左滑再下滑",
-        G_RIGHT_UP to "右滑再上滑",
-        G_RIGHT_DOWN to "右滑再下滑",
         G_DOUBLE_SINGLE_TAP to "双指单击",
         G_DOUBLE_TAP to "双指双击",
         G_DOUBLE_LEFT to "双指左滑",
@@ -296,15 +279,20 @@ object ConfigSpec {
         G_DRAG2_LEFT, G_DRAG2_RIGHT, G_DRAG2_UP, G_DRAG2_DOWN,
     )
 
+    /** 仅供旧配置和旧备份迁移忽略使用 */
+    internal val retiredGestureKeys: Set<String> = setOf(
+        "gestureSensitivity",
+        "fsLeftRight", "fsRightLeft", "fsUpDown", "fsDownUp",
+        "fsUpLeft", "fsUpRight", "fsDownLeft", "fsDownRight",
+        "fsLeftUp", "fsLeftDown", "fsRightUp", "fsRightDown",
+    )
+
     private val gestureKeys = listOf(
         "fsSingleTap", "fsSingleDouble", "fsSingleLeft", "fsSingleRight", "fsSingleUp", "fsSingleDown",
         "fsDoubleTap", "fsDoubleLeft", "fsDoubleRight", "fsDoubleUp", "fsDoubleDown",
         "fsDragLeft", "fsDragRight", "fsDragUp", "fsDragDown",
         "fsDrag2Left", "fsDrag2Right", "fsDrag2Up", "fsDrag2Down",
         "fsDoubleSingleTap",
-        "fsLeftRight", "fsRightLeft", "fsUpDown", "fsDownUp",
-        "fsUpLeft", "fsUpRight", "fsDownLeft", "fsDownRight",
-        "fsLeftUp", "fsLeftDown", "fsRightUp", "fsRightDown",
     )
 
     fun gestureKey(slot: Int): String = gestureKeys.getOrElse(slot) { "fsSingleTap" }
@@ -550,6 +538,7 @@ object ConfigSpec {
     fun migrateGestureDefaults(prefs: android.content.SharedPreferences) {
         // 首次引入仅补缺省；已有自定义映射不可因默认值改版而被覆盖。
         val e = prefs.edit()
+        for (key in retiredGestureKeys) if (prefs.contains(key)) e.remove(key)
         for ((slot, _) in GESTURE_SLOTS) if (!prefs.contains(gestureKey(slot))) e.putInt(gestureKey(slot), gestureDefault(slot))
         e.putInt(GESTURE_DEFAULTS_KEY, GESTURE_DEFAULTS_VERSION).apply()
     }
@@ -577,8 +566,15 @@ object ConfigSpec {
             if (!prefs.contains("shuangpinScheme")) editor.putInt("shuangpinScheme", legacyShuangpinScheme(ms, sogou))
             editor.remove("msShuangpin").remove("sogouShuangpin")
         }
-        if (prefs.getInt("typeMode", TYPE_LIFT) == TYPE_FULLSCREEN) {
-            editor.putInt("typeMode", TYPE_LIFT).putBoolean("upperOperation", true)
+        val oldFullscreen = prefs.getInt("typeMode", TYPE_LIFT) == TYPE_FULLSCREEN
+        if (!prefs.contains("upperGestureMode") && (oldFullscreen || prefs.contains("upperOperation"))) {
+            val enabled = prefs.getBoolean("upperOperation", oldFullscreen)
+            editor.putInt("upperGestureMode", if (enabled) UPPER_ON else UPPER_OFF)
+            if (prefs.getBoolean("dirty_upperOperation", false)) editor.putBoolean("dirty_upperGestureMode", true)
+        }
+        editor.remove("upperOperation").remove("dirty_upperOperation")
+        if (oldFullscreen) {
+            editor.putInt("typeMode", TYPE_LIFT)
             if (!prefs.contains("screenToolbar")) editor.putBoolean("screenToolbar", true)
         }
         if (prefs.getInt("fsDragMs", 300) == 150) editor.putInt("fsDragMs", 200)
@@ -614,9 +610,10 @@ object ConfigSpec {
             0 to "全部", 1 to "1 个字", 2 to "2 个字", 3 to "3 个字", 4 to "4 个字", 5 to "5 个字",
         ), Group.CANDIDATE),
         IntItem("vibrateStrength", "震动强度", 2, listOf(1 to "轻", 2 to "中", 3 to "强"), Group.VIBRATE),
-        // 手势灵敏度：滑动判定距离和双击窗口一起缩放（低=防误触，中=现在的手感，极速=轻轻一划就认）
-        IntItem("gestureSensitivity", "手势灵敏度", 1, listOf(
-            0 to "1（低）", 1 to "2（中）", 2 to "3（高）",
+        IntItem("upperGestureMode", "上半屏手势", UPPER_OFF, listOf(
+            UPPER_OFF to upperModeLabel(UPPER_OFF),
+            UPPER_CANDIDATES to upperModeLabel(UPPER_CANDIDATES),
+            UPPER_ON to upperModeLabel(UPPER_ON),
         ), Group.GESTURE),
         IntItem("fsBoundarySpeakMode", "光标位于开头或结尾时朗读方式", 1, listOf(
             0 to "字数统计+编辑框内容",

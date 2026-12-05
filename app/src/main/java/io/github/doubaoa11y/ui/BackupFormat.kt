@@ -38,9 +38,14 @@ object BackupFormat {
             val value = raw.get(key)
             when {
                 key in setOf("nativeEnter", "readerDirectControl", "fsHaptic", "fsCandidateFirst", "fsSpeakAction", "fsSpeakChar") -> require(value is Boolean)
+                key == "upperOperation" -> {
+                    require(value is Boolean) { "开关格式错误：$key" }
+                    if (!raw.has("upperGestureMode")) out["upperGestureMode"] = if (value) ConfigSpec.UPPER_ON else ConfigSpec.UPPER_OFF
+                }
+                key in ConfigSpec.retiredGestureKeys -> continue
                 key == "typeMode" && value == 2 -> {
                     out[key] = ConfigSpec.TYPE_LIFT
-                    if (!raw.has("upperOperation")) out["upperOperation"] = true
+                    if (!raw.has("upperOperation") && !raw.has("upperGestureMode")) out["upperGestureMode"] = ConfigSpec.UPPER_ON
                 }
                 key == "fsDragMs" && value == 150 -> out[key] = 200
                 key == "msShuangpin" || key == "sogouShuangpin" -> require(value is Boolean) { "开关格式错误：$key" }

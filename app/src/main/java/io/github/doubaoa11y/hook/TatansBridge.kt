@@ -439,7 +439,7 @@ object TatansBridge {
 
     /** 天坦读屏在全屏且整屏穿透时启用 16/8192 事件屏蔽（面板打开、双击键盘或退出全屏立刻解除） */
     private fun wantTatansSuppress(panelOpen: Boolean): Boolean =
-        visible && ServiceHooks.allowsPassThrough() && FullscreenMode.active && FullscreenMode.fullWanted && A11yState.recording &&
+        visible && ServiceHooks.allowsPassThrough() && FullscreenMode.active && FullscreenMode.wanted && A11yState.recording &&
             VirtualKeys.keepFocus && !panelOpen
 
     @Suppress("DEPRECATION")

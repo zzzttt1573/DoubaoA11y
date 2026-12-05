@@ -60,12 +60,12 @@ object Candidates {
     val composing: Boolean get() = origin.isComposing() && current.any { it.isNotBlank() }
     /** 当前候选栏是否为上屏后的联想候选 */
     val isAssociative: Boolean get() = origin.isAssociative() && current.any { it.isNotBlank() }
-    /** 上半屏候选手势只在组字时接管。 */
-    fun hasCandidates(): Boolean = composing
+    /** 上半屏候选手势在组字时接管；开启“使用候选词手势选择联想词”后也接管联想词。 */
+    fun hasCandidates(): Boolean = composing || (Config.b("fsAssociateCandidate") && isAssociative)
     fun hasVisibleCandidates(): Boolean = origin.isOpen() && current.any { it.isNotBlank() }
     fun suppressSpeakFor(ms: Long) { suppressSpeakUntil = android.os.SystemClock.uptimeMillis() + ms }
-    fun prev(): Boolean { if (!composing || isEnglishBoard()) return false; move(-1); return true }
-    fun next(): Boolean { if (!composing || isEnglishBoard()) return false; move(1); return true }
+    fun prev(): Boolean { if (!hasCandidates() || (!isAssociative && isEnglishBoard())) return false; move(-1); return true }
+    fun next(): Boolean { if (!hasCandidates() || (!isAssociative && isEnglishBoard())) return false; move(1); return true }
     enum class CommitResult { NATIVE_SPACE, FAILED, PENDING, COMPLETED }
     private enum class Phase { UNDISPATCHED, DISPATCHED, COMPLETED }
     private data class Identity(val word: String, val engineIndex: Int)
@@ -193,7 +193,8 @@ object Candidates {
     fun onCursorMove() { inputSeq++; origin.cursorMoved(); clearView("光标移动") }
     fun manualDelete() { inputSeq++; onDelete() }
     fun onDelete() { clearSession("删除候选"); MicrosoftShuangpin.noteHostDelete() }
-    fun isEnglishBoard(): Boolean = JniHooks.isEnglish || KeyboardState.boardName == "英文键盘"
+    fun isEnglishBoard(): Boolean =
+        KeyboardState.boardName == "英文键盘" || (KeyboardState.boardName.isEmpty() && JniHooks.isEnglish)
     private var expectedCursor = -1
     private var selectionStart = -1
     private var selectionEnd = -1
@@ -434,7 +435,7 @@ object Candidates {
             val base = if (compositionStart >= 0) compositionStart else minOf(selectionStart, selectionEnd)
             expectedCursor = if (base >= 0 && cursor == 1) base + value.length else -1
             lastCommitAt = android.os.SystemClock.uptimeMillis()
-            origin.committed()
+            origin.committed(forceResidual = value.isNotEmpty() && !Voice.isRecording())
             clearView("上屏")
         } }
         InputHooks.onComposing { ic, text -> forEditor(ic) {
@@ -574,7 +575,7 @@ object Candidates {
                 current = merged.items
                 engineIdx = merged.engineIdx
                 pinyin = py
-                if (composing) afterLoad(waiting, merged.items, merged.firstNew) else loadingFrom = null
+                if (hasCandidates()) afterLoad(waiting, merged.items, merged.firstNew) else loadingFrom = null
             } else {
                 if (waiting != null) {
                     loadingFrom = null

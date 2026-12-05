@@ -36,6 +36,7 @@ object JniHooks {
     fun install(cl: ClassLoader) {
         val c = Hooker.findClass(CLS, cl) ?: return
         jniClass = c
+        installPinyinLocationHook(c, cl)
         for (name in callbacks) {
             Hooker.byName(c, name, SafeHook("KeyboardJni.$name", before = { p ->
                 if (A11yState.recording && Config.b("logJni")) {
@@ -107,6 +108,46 @@ object JniHooks {
             Hooker.byName(c, "onKeyboardBoardTypeChanged", SafeHook("boardTypeChanged.post", after = { _ ->
                 if (A11yState.recording && Config.b("queryNative")) main.postDelayed({ queryBoardType("键盘切换后(降级)") }, 50)
             }))
+        }
+    }
+
+    /**
+     * 跟随豆包原生“拼音显示位置”设置（pinyin_location_style）：
+     * 当用户设为“拼音显示在候选栏（0）”时，豆包在搜索框（kIME_ACTION_SEARCH）仍会走
+     * applyCompStrWithResult 的搜索框分支强行写 setComposingText，导致上屏时读屏朗读“你好替换了nh”。
+     * 在 isSupportPinyinInEditor() 返回 false 即可让引擎与 Java 侧统一走候选栏拼音，不干扰“编辑框显示（1）”。
+     */
+    private fun installPinyinLocationHook(c: Class<*>, cl: ClassLoader) {
+        try {
+            val target = c.getDeclaredMethod("isSupportPinyinInEditor")
+            require(Modifier.isStatic(target.modifiers) && target.returnType == Boolean::class.javaPrimitiveType)
+            val settings = cl.loadClass("com.bytedance.android.input.common.SettingsConfigNext")
+            val read = settings.getDeclaredMethod("d", String::class.java)
+            require(Modifier.isStatic(read.modifiers))
+            read.isAccessible = true
+            val logged = java.util.concurrent.atomic.AtomicBoolean()
+            var key: String? = null
+            Hooker.hookMember(target, SafeHook("KeyboardJni.pinyinLocation", before = { p ->
+                if (!A11yState.recording) return@SafeHook
+                val ctx = ServiceHooks.appContext ?: ViewA11yHooks.service ?: return@SafeHook
+                try {
+                    val settingKey = key ?: run {
+                        val id = ctx.resources.getIdentifier("pinyin_location_style", "string", ctx.packageName)
+                        if (id == 0) {
+                            key = ""
+                            error("未找到 pinyin_location_style 字符串资源")
+                        }
+                        ctx.getString(id).also { key = it }
+                    }
+                    if (settingKey.isNotEmpty() && read.invoke(null, settingKey) == 0) {
+                        p.result = false
+                    }
+                } catch (t: Throwable) {
+                    if (logged.compareAndSet(false, true)) L.hookError("读取豆包拼音位置设置失败，沿用豆包原逻辑", t)
+                }
+            }))
+        } catch (t: Throwable) {
+            L.hookError("JniHooks.pinyinLocation 不可用，沿用豆包原逻辑", t)
         }
     }
 

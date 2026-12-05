@@ -213,7 +213,7 @@ object ViewA11yHooks {
         }
         if (cd != null) {
             if (cd == ToolbarInject.KEY_UPPER_GESTURE) {
-                return if (Config.fullscreen) "关闭上半屏手势" else "开启上半屏手势"
+                return "上半屏手势，" + io.github.doubaoa11y.ConfigSpec.upperModeLabel(Config.upperMode)
             }
             Names.toolbarKeys[cd]?.let { return it }
             if (cd.startsWith("temporary_toolbar_button")) return "恢复原文"

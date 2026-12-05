@@ -64,8 +64,8 @@ object KeyboardOps {
         Candidates.suppressSpeakFor(350)
         TypingEcho.suppressDeleteFor(350)
         fun finish() {
-            Candidates.reset("已派发清空候选")
-            Speaker.speak("候选栏已清空")
+            Candidates.reset(if (assoc) "已清除联想" else "已派发清空候选")
+            Speaker.speak(if (assoc) "已清除联想" else "候选栏已清空")
         }
         val version = ServiceHooks.hostVersion
         if (!assoc && version in ConfigSpec.SUPPORTED_VERSIONS && version >= 100508018L) {
@@ -75,15 +75,44 @@ object KeyboardOps {
             return false
         }
         val dispatched = when {
-            assoc -> VirtualKeys.clickCandidateEnding()
+            assoc -> VirtualKeys.clickCandidateEnding() || closeAssociationFallback()
             version in ConfigSpec.SUPPORTED_VERSIONS ->
                 (typing && clearLegacyComposing() != null) || finishPreeditOnly() ||
                     (typing && ic()?.let { it.setComposingText("", 1) && it.finishComposingText() } == true)
             else -> false
         }
-        if (!dispatched) { Speaker.speak("未能清空候选"); return false }
+        if (!dispatched) { Speaker.speak(if (assoc) "未能清除联想" else "未能清空候选"); return false }
         finish()
         return true
+    }
+
+    private fun closeAssociationFallback(): Boolean {
+        val c = JniHooks.jniClass ?: return false
+        val j = JniHooks.jni() ?: return false
+        val boolType = Boolean::class.javaPrimitiveType!!
+        val close = de.robv.android.xposed.XposedHelpers.findMethodExactIfExists(c, "onCandidateBarCandidateClose", boolType)
+        if (close != null) {
+            try {
+                close.invoke(j, false)
+                return true
+            } catch (t: Throwable) {
+                L.hookError("KeyboardOps.closeAssociationFallback.close", t)
+            }
+        }
+        return try {
+            val toolbar = c.classLoader?.loadClass("${c.name}\$ToolbarState")?.getField("kToolbar")?.get(null) as? Enum<*>
+                ?: return false
+            val setState = de.robv.android.xposed.XposedHelpers.findMethodExactIfExists(
+                c,
+                "setToolbarState",
+                Int::class.javaPrimitiveType!!,
+            ) ?: return false
+            setState.invoke(j, toolbar.ordinal)
+            true
+        } catch (t: Throwable) {
+            L.hookError("KeyboardOps.closeAssociationFallback.toolbar", t)
+            false
+        }
     }
 
     private fun clearLegacyComposing(): String? {

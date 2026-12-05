@@ -1,6 +1,7 @@
 package io.github.doubaoa11y.hook
 
 import android.app.Dialog
+import io.github.doubaoa11y.ConfigSpec
 import android.graphics.Rect
 import android.graphics.Region
 import android.os.Handler
@@ -65,36 +66,26 @@ object FullscreenMode {
     /** 上一次应用的布局（宽/高/键盘顶边），没变就不重复请求布局 */
     private var lastLayoutKey = ""
 
-    /** 完整上半屏操作模式（用户显式开启「上半屏手势」） */
-    val fullWanted: Boolean get() = Config.fullscreen && A11yState.moduleOn && A11yState.recording && !tempSuspended
-
-    /** 半屏滑动选字临时接管态：关闭上半屏手势且当前有非英文组字候选时自动启用 */
-    val candSwipeOnly: Boolean
-        get() = !Config.fullscreen && !tempSuspended &&
-            (A11yState.directTouch || (rawTouchObserved && VirtualKeys.touchMode)) && A11yState.moduleOn && A11yState.recording &&
-            Candidates.composing && !Candidates.isEnglishBoard()
-
-    private var rawTouchObserved = false
-    fun noteTouchDelivery(raw: Boolean) {
-        if (rawTouchObserved == raw) return
-        rawTouchObserved = raw
-        if (!Config.fullscreen && Candidates.composing) {
-            main.post { onCandidateStateChanged("触摸交付变化") }
+    /** 该不该挂载上半屏手势层：开启模式常驻，或“仅在有候选字时”模式在有候选/联想时临时开启 */
+    val wanted: Boolean
+        get() {
+            if (!A11yState.moduleOn || !A11yState.recording || tempSuspended) return false
+            return when (Config.upperMode) {
+                ConfigSpec.UPPER_ON -> true
+                ConfigSpec.UPPER_CANDIDATES -> Candidates.hasCandidates() && (Candidates.isAssociative || !Candidates.isEnglishBoard())
+                else -> false
+            }
         }
-    }
 
-    /** 该不该挂载上半屏手势层：完整上半屏操作，或半屏有候选时的临时滑动选字 */
-    val wanted: Boolean get() = fullWanted || candSwipeOnly
-
-    /** 候选状态变化时动态挂载/撤回半屏滑动选字手势层（完整上半屏模式开启时无操作） */
+    /** 候选状态变化时动态挂载/撤回上半屏手势层（仅在“仅在有候选字时”模式下生效） */
     fun onCandidateStateChanged(why: String) {
-        if (fullWanted) return
+        if (Config.upperMode != ConfigSpec.UPPER_CANDIDATES) return
         val run = {
-            if (!fullWanted) {
-                if (candSwipeOnly && keyboardShown()) {
-                    if (!active) attach("半屏滑动选字（$why）")
+            if (Config.upperMode == ConfigSpec.UPPER_CANDIDATES) {
+                if (wanted && keyboardShown()) {
+                    if (!active) attach("有候选时开启上半屏手势（$why）")
                 } else if (active || layer != null) {
-                    detach("半屏候选结束（$why）")
+                    detach("候选结束关闭上半屏手势（$why）")
                 }
             }
         }
@@ -129,16 +120,15 @@ object FullscreenMode {
      * 所以键盘收起再展开、换应用、重启输入法都按新的来。
      */
     fun toggleScreenMode(): Boolean {
-        val next = !Config.fullscreen
-        Config.setFromIme(imeContext(), "upperOperation", next)
-        tempSuspended = false
-        if (next) {
-            attach("工具栏切到全屏")
-            Speaker.speak("已开启上半屏手势")
-        } else {
-            detach("工具栏切到半屏")
-            Speaker.speak("已关闭上半屏手势")
+        val next = when (Config.upperMode) {
+            ConfigSpec.UPPER_OFF -> ConfigSpec.UPPER_CANDIDATES
+            ConfigSpec.UPPER_CANDIDATES -> ConfigSpec.UPPER_ON
+            else -> ConfigSpec.UPPER_OFF
         }
+        Config.setUpperModeFromIme(imeContext(), next)
+        tempSuspended = false
+        refresh("工具栏切换上半屏手势")
+        Speaker.speak("上半屏手势，${ConfigSpec.upperModeLabel(next)}")
         ModuleEntries.toolbar()
         ToolbarInject.refreshToolbar()
         return true
@@ -165,7 +155,6 @@ object FullscreenMode {
     fun onWindowHidden() {
         // 键盘收起：清掉“暂时关闭全屏”标记，下次展开自动恢复全屏
         tempSuspended = false
-        rawTouchObserved = false
         detach("键盘收起")
     }
 
@@ -446,7 +435,7 @@ object FullscreenMode {
         failedReason = why
         L.w("上半屏操作没生效：$why")
         val now = android.os.SystemClock.uptimeMillis()
-        if (fullWanted && now - lastFailSpoke > 10_000) {
+        if (Config.upperMode == ConfigSpec.UPPER_ON && now - lastFailSpoke > 10_000) {
             lastFailSpoke = now
             Speaker.speak("上半屏操作没生效，已按半屏输入处理")
         }
@@ -555,7 +544,7 @@ object FullscreenMode {
         val l = layer ?: return false
         if (!l.isShown) return false
         // 手指按下在上半屏后，后续移动/抬手即使向下越界进入键盘区，也应继续交给手势层完成识别，
-        // 避免单指下滑、单指向下拖动或下滑折线手势因进入键盘区而被 cancelGesture 吞掉。
+        // 避免单指下滑、单指向下拖动因进入键盘区而被 cancelGesture 吞掉。
         val anywhere = ev.actionMasked != MotionEvent.ACTION_DOWN
         val local = toLayer(root, l, ev, anywhere = anywhere) ?: return false
         return try {
@@ -703,11 +692,12 @@ object FullscreenMode {
     }
 
     fun status(): String = when {
-        !Config.fullscreen -> "当前不是上半屏操作"
-        active -> "上半屏操作已生效，手势区高 $kbTop，窗口 ${winW}x$winH。${FullscreenTouch.describe()}"
+        Config.upperMode == ConfigSpec.UPPER_OFF -> "上半屏手势已关闭"
+        Config.upperMode == ConfigSpec.UPPER_CANDIDATES && !wanted -> "上半屏手势（仅在有候选字时，等待候选）"
+        active -> "上半屏手势已生效，手势区高 $kbTop，窗口 ${winW}x$winH。${FullscreenTouch.describe()}"
         failedReason.isNotEmpty() -> failedReason
-        wanted -> "上半屏操作正在准备"
-        else -> "上半屏操作未启用"
+        wanted -> "上半屏手势正在准备"
+        else -> "上半屏手势未启用"
     }
 
     /** 给日志用的一行诊断 */

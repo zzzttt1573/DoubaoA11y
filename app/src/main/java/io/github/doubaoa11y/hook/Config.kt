@@ -83,7 +83,8 @@ object Config {
         if (now - lastPull < 800) return false
         lastPull = now
         return try {
-            for (k in listOf("upperOperation") + ConfigSpec.TOOLBAR_TOGGLE_KEYS) {
+            if (isDirty("upperGestureMode")) setUpperModeFromIme(ctx, ints["upperGestureMode"] ?: ConfigSpec.UPPER_OFF)
+            for (k in ConfigSpec.TOOLBAR_TOGGLE_KEYS) {
                 if (isDirty(k)) setFromIme(ctx, k, values[k] ?: (ConfigSpec.defaults[k] ?: false))
             }
             if (isDirty("toolbarCustomOrder")) setStrFromIme(ctx, "toolbarCustomOrder", strs["toolbarCustomOrder"] ?: "")
@@ -106,6 +107,7 @@ object Config {
                 e?.putBoolean(item.key, v)
             }
             for (item in ConfigSpec.intItems) {
+                if (item.key == "upperGestureMode" && isDirty(item.key)) continue
                 if (!b.containsKey(item.key)) continue
                 val v = b.getInt(item.key, item.default)
                 if (ints[item.key] != v) {
@@ -217,12 +219,35 @@ object Config {
      * 即使模块设置页后台已关闭、ContentProvider 暂时不可达，也先在本地生效并标记待同步，
      * 等设置页进程下次可访问时再写回，避免被旧配置覆盖。
      */
+    fun setUpperModeFromIme(ctx: Context?, mode: Int) {
+        val clamped = mode.coerceIn(ConfigSpec.UPPER_OFF, ConfigSpec.UPPER_ON)
+        ints["upperGestureMode"] = clamped
+        var pushed = false
+        if (ctx != null) {
+            pushed = try {
+                val res = ctx.contentResolver.call(
+                    PUSH_URI,
+                    "setUpperOperation",
+                    null,
+                    android.os.Bundle().apply { putInt("upperGestureMode", clamped) },
+                )
+                res?.getBoolean("saved") == true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+        try {
+            prefs?.edit()?.putInt("upperGestureMode", clamped)?.putBoolean("dirty_upperGestureMode", !pushed)?.apply()
+        } catch (t: Throwable) {
+            L.e("保存设置失败", t)
+        }
+    }
+
     fun setFromIme(ctx: Context?, key: String, v: Boolean) {
         if (!ConfigSpec.defaults.containsKey(key)) return
         noteSchemeChange(key, v)
         values[key] = v
         val method = when {
-            key == "upperOperation" -> "setUpperOperation"
             key in ConfigSpec.TOOLBAR_TOGGLE_KEYS -> "setToolbar"
             else -> null
         }
@@ -297,7 +322,9 @@ object Config {
     /** 当前输入方式：半屏输入、标准输入或全屏输入 */
     val typeMode: Int get() = i("typeMode")
 
-    val fullscreen: Boolean get() = b("upperOperation")
+    val upperMode: Int get() = i("upperGestureMode").coerceIn(ConfigSpec.UPPER_OFF, ConfigSpec.UPPER_ON)
+
+    val fullscreen: Boolean get() = upperMode == ConfigSpec.UPPER_ON
 
     fun summary(): String =
         ConfigSpec.items.joinToString("，") { "${it.key}=${if (b(it.key)) "开" else "关"}" } +

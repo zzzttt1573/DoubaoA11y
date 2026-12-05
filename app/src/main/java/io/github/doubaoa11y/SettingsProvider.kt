@@ -36,10 +36,15 @@ class SettingsProvider : ContentProvider() {
                 }
             }
             "setUpperOperation" -> Bundle().apply {
-                require(extras?.get("upperOperation") is Boolean)
+                val mode = when (val value = extras?.get("upperGestureMode") ?: extras?.get("upperOperation")) {
+                    is Int -> value
+                    is Boolean -> if (value) ConfigSpec.UPPER_ON else ConfigSpec.UPPER_OFF
+                    else -> error("上半屏手势模式无效")
+                }
+                require(mode in ConfigSpec.UPPER_OFF..ConfigSpec.UPPER_ON)
                 synchronized(Companion) {
-                    pendingKeys.remove("upperOperation")
-                    putBoolean("saved", p.edit().putBoolean("upperOperation", extras!!.getBoolean("upperOperation")).commit())
+                    pendingUpperMode = null
+                    putBoolean("saved", p.edit().putInt("upperGestureMode", mode).commit())
                 }
             }
             "setToolbar" -> Bundle().apply {
@@ -272,6 +277,7 @@ class SettingsProvider : ContentProvider() {
         val URI: Uri = Uri.parse("content://${ConfigSpec.SETTINGS_AUTHORITY}/config")
         const val REQUEST_ID = "configRequestId"
         private var sequence = 0L
+        private var pendingUpperMode: Int? = null
         private val pendingKeys = mutableMapOf<String, Boolean>()
 
         @Synchronized
@@ -279,8 +285,11 @@ class SettingsProvider : ContentProvider() {
             val id = ++sequence
             intent.putExtra(REQUEST_ID, id)
             pendingKeys.clear()
+            val mode = prefs.getInt("upperGestureMode", ConfigSpec.UPPER_OFF)
+            pendingUpperMode = mode
+            intent.putExtra("upperGestureMode", mode)
             for (item in ConfigSpec.items) {
-                if (item.key == "upperOperation" || item.key in ConfigSpec.TOOLBAR_TOGGLE_KEYS) {
+                if (item.key in ConfigSpec.TOOLBAR_TOGGLE_KEYS) {
                     val value = prefs.getBoolean(item.key, item.default)
                     pendingKeys[item.key] = value
                     intent.putExtra(item.key, value)
@@ -294,6 +303,12 @@ class SettingsProvider : ContentProvider() {
             // 旧模块没有序号，ordered broadcast 自身仍绑定发送时的 id。
             if (id != sequence || extras.getLong(REQUEST_ID, id) != id) return
             val edit = prefs.edit()
+            val mode = extras.get("sync_upperGestureMode") as? Int
+            if (mode != null && mode in ConfigSpec.UPPER_OFF..ConfigSpec.UPPER_ON &&
+                prefs.getInt("upperGestureMode", ConfigSpec.UPPER_OFF) == pendingUpperMode) {
+                edit.putInt("upperGestureMode", mode)
+            }
+            pendingUpperMode = null
             for ((key, sent) in pendingKeys) {
                 val value = extras.get("sync_$key") as? Boolean ?: continue
                 if (prefs.getBoolean(key, sent) == sent) edit.putBoolean(key, value)
