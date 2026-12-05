@@ -237,7 +237,7 @@ object VirtualKeys {
                     true
                 }
                 AccessibilityNodeInfo.ACTION_LONG_CLICK -> {
-                    if (k.mainName() == "空格" && Candidates.composing) {
+                    if (k.mainName() == "空格" && (Candidates.composing || Candidates.singleMode)) {
                         L.i("有候选，长按空格不开始语音，按一下空格")
                         tap(host, k)
                         return true
@@ -1165,7 +1165,7 @@ object VirtualKeys {
         if (!Config.b("liftToType")) return
         // 有候选时空格是上屏用的，停留不开始语音；有联想词或暂存零声母 o 时删除键用于清空，停留不触发原生连续删字；
         // 被映射为左移/右移的键（如回车并入右移）也不触发停留长按
-        if (k.mainName() == "空格" && Candidates.composing) return
+        if (k.mainName() == "空格" && (Candidates.composing || Candidates.singleMode)) return
         if (k.mainName() == "删除" && (Candidates.isAssociative || MicrosoftShuangpin.hasPendingZeroO())) return
         if (Candidates.navName(k, KeyboardViewHooks.tableOf(v)?.keys().orEmpty()) != null) return
         val r = Runnable {
@@ -1338,6 +1338,7 @@ object VirtualKeys {
         finishPendingPair()
         KeyboardOps.cancelOrganizeWatch()
         val name = k.mainName()
+        if (name == "删除") Candidates.exitSingleMode()
         if (name == "删除" && MicrosoftShuangpin.hasPendingZeroO()) {
             MicrosoftShuangpin.onDelete()
             Sound.play("key")
@@ -1550,7 +1551,7 @@ object VirtualKeys {
                     voiceZone = ""
                 }
                 // 删除交给豆包原生处理时，多选也该跟着退出：等原生删完再核对选区
-                if (n == "删除") { MicrosoftShuangpin.noteHostDelete(); EditActions.onKeyDelete() }
+                if (n == "删除") { Candidates.exitSingleMode(); MicrosoftShuangpin.noteHostDelete(); EditActions.onKeyDelete() }
                 speakTargetName(n)
                 L.i("直接触摸：$n 交给豆包原来的处理")
                 return false
@@ -1752,24 +1753,12 @@ object VirtualKeys {
         if (gen != candHighlightGen || !rv.isShown) return
         restoreForeground()
         var target: View? = null
-        if (!word.isNullOrBlank() && rv is android.view.ViewGroup) {
-            for (i in 0 until rv.childCount) {
-                val child = rv.getChildAt(i)
-                if (child.visibility != View.VISIBLE) continue
-                if (containsExactText(child, word)) {
-                    target = child
-                    break
-                }
-            }
-        }
-        if (target == null && word == null) {
-            try {
-                val vh = de.robv.android.xposed.XposedHelpers.callMethod(rv, "findViewHolderForAdapterPosition", index)
-                if (vh != null) {
-                    target = de.robv.android.xposed.XposedHelpers.getObjectField(vh, "itemView") as? View
-                }
-            } catch (_: Throwable) {
-            }
+        try {
+            val holder = de.robv.android.xposed.XposedHelpers.callMethod(rv, "findViewHolderForAdapterPosition", index)
+            val item = holder?.let { de.robv.android.xposed.XposedHelpers.getObjectField(it, "itemView") as? View }
+            if (item != null && (word == null || containsExactText(item, word))) target = item
+        } catch (t: Throwable) {
+            L.hookError("VirtualKeys.applyCandidateHighlight", t)
         }
         if (target != null && target.visibility == View.VISIBLE) {
             try {
@@ -1848,7 +1837,7 @@ object VirtualKeys {
 
     /** index 仅用于滚动提示。点击必须通过当前 adapter holder 和唯一词文复核。 */
     fun clickBoundCandidate(word: String, index: Int, valid: () -> Boolean,
-        dispatch: (() -> Boolean) -> Unit, failed: () -> Unit) {
+        dispatch: (() -> Boolean) -> Unit, exactPosition: Boolean = false, failed: () -> Unit) {
         val root = ViewA11yHooks.service?.window?.window?.decorView
         val rv = root?.let { findCandidateScroll(it) } as? android.view.ViewGroup
         if (rv == null) { failed(); return }
@@ -1858,7 +1847,8 @@ object VirtualKeys {
                 if (!rv.isAttachedToWindow || !rv.isShown || rv.rootView !== root ||
                     ViewA11yHooks.service?.window?.window?.decorView !== root) { failed(); return }
                 val item = (0 until rv.childCount).map { rv.getChildAt(it) }.singleOrNull {
-                    it.isShown && it.isEnabled && containsExactText(it, word)
+                    it.isShown && it.isEnabled && containsExactText(it, word) && (!exactPosition ||
+                        de.robv.android.xposed.XposedHelpers.callMethod(rv, "getChildAdapterPosition", it) == index)
                 }
                 if (item != null) {
                     val position = de.robv.android.xposed.XposedHelpers.callMethod(rv, "getChildAdapterPosition", item) as Int
@@ -1874,7 +1864,8 @@ object VirtualKeys {
                                     return try { rv.dispatchTouchEvent(ev) } finally { ev.recycle() }
                                 }
                                 if (!send(MotionEvent.ACTION_DOWN)) false
-                                else if (valid() && item.parent === rv && containsExactText(item, word))
+                                else if (valid() && item.parent === rv && containsExactText(item, word) &&
+                                    (!exactPosition || de.robv.android.xposed.XposedHelpers.callMethod(rv, "getChildAdapterPosition", item) == index))
                                     send(MotionEvent.ACTION_UP)
                                 else { send(MotionEvent.ACTION_CANCEL); false }
                             }

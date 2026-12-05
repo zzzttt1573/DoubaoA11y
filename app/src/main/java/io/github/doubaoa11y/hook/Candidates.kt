@@ -2,6 +2,7 @@ package io.github.doubaoa11y.hook
 
 import android.os.Handler
 import android.os.Looper
+import io.github.doubaoa11y.Han
 
 /**
  * 候选栏：打拼音时朗读第一个候选。
@@ -33,7 +34,9 @@ object Candidates {
         val pinyin: String,
         val items: List<String>,
         val engineIdx: List<Int>,
-        val hasMore: Boolean? = null
+        val hasMore: Boolean? = null,
+        val positions: List<Int> = emptyList(),
+        val rawSize: Int = items.size
     ) {
         companion object {
             @JvmStatic
@@ -88,7 +91,15 @@ object Candidates {
     private var request: CommitRequest? = null
     private var selectionLost = false
     private var navigated = false
-    val needsExplicitCommit get() = composing && (request != null || selectionLost || sel > 0)
+    var singleMode = false
+        private set
+    private var singlePages = 0
+    private var hostPositions = emptyList<Int>()
+    private var hostSize = 0
+    private var engineIdsKnown = false
+    val needsExplicitCommit get() = singleMode || (composing && (request != null || selectionLost || sel > 0)) ||
+        (isAssociative && FullscreenMode.active && Config.b("fsCandidateFirst") &&
+            Config.b("fsAssociateCandidate") && !isEnglishBoard())
     private val connection get() = ViewA11yHooks.service?.currentInputConnection
 
     private fun failed(): CommitResult {
@@ -100,6 +111,7 @@ object Candidates {
         if (editorSessionSeq != editor || snapshotSeq != snapshot || !hasVisibleCandidates()) return failed()
         if (request?.phase == Phase.DISPATCHED) return CommitResult.PENDING
         val position = current.indices.singleOrNull { current[it] == word } ?: return failed()
+        exitSingleMode()
         cancelCommit()
         sel = position
         navigated = true
@@ -108,12 +120,20 @@ object Candidates {
     }
 
     fun commit(gesture: Boolean = true, touched: Boolean = false): CommitResult {
+        if (singleMode && !Han.isSingleHan(current.getOrNull(sel).orEmpty())) {
+            Speaker.speak(if (loadingFrom != null) "正在查找单字" else "没有单字候选")
+            return CommitResult.FAILED
+        }
         if (selectionLost || !hasVisibleCandidates() || appliedSnapshot != incomingSnapshots.get()) return failed()
-        val explicit = touched || sel > 0 || isAssociative
+        val explicit = singleMode || touched || sel > 0 || isAssociative
         if (!gesture && !touched && !needsExplicitCommit) return CommitResult.NATIVE_SPACE
         val i = sel.coerceAtLeast(0)
         val word = current.getOrNull(i) ?: return failed()
         val id = Identity(word, engineIdx.getOrNull(i) ?: return failed())
+        if (singleMode && loadingFrom != null) {
+            loadingFrom = null
+            main.removeCallbacksAndMessages(loadToken)
+        }
         val ic = connection ?: return failed()
         request?.let {
             if (it.editorSessionSeq == editorSessionSeq && it.connection === ic &&
@@ -149,12 +169,16 @@ object Candidates {
         }
         val j = JniHooks.jni()
         val method = if (!touched && j != null && ServiceHooks.hostVersion in io.github.doubaoa11y.ConfigSpec.SUPPORTED_VERSIONS &&
-            ServiceHooks.hostVersion != 100508018L && !isAssociative && i > 0)
+            ServiceHooks.hostVersion != 100508018L && !isAssociative && (i > 0 || singleMode) &&
+            (!singleMode || (engineIdsKnown && engineIdx.count { it == id.engineIndex } == 1)))
             de.robv.android.xposed.XposedHelpers.findMethodExactIfExists(j.javaClass, "selectCand", Int::class.javaPrimitiveType!!)
         else null
         when {
             !explicit -> dispatch { VirtualKeys.pressCandidateSpace() }
             method != null -> dispatch { method.invoke(j, id.engineIndex); true }
+            singleMode -> VirtualKeys.clickBoundCandidate(word, hostPositions[i], ::valid, ::dispatch, exactPosition = true) {
+                if (request === req) { request = null; failed() }
+            }
             current.count { it == word } != 1 || rawPositions[word] == -1 -> { request = null; return failed() }
             else -> VirtualKeys.clickBoundCandidate(word, rawPositions[word] ?: i, ::valid, ::dispatch) {
                 if (request === req && req.phase == Phase.UNDISPATCHED) {
@@ -170,6 +194,7 @@ object Candidates {
         }
     }
     fun markTyping() {
+        exitSingleMode()
         inputSeq++
         request = null
         selectionLost = false
@@ -182,6 +207,7 @@ object Candidates {
         origin.input(CandidateOriginState.Input.KEY)
     }
     fun markHandwriting() {
+        exitSingleMode()
         inputSeq++
         request = null
         expectedCursor = -1
@@ -317,7 +343,10 @@ object Candidates {
     fun onKey(k: Key, keys: List<Key> = emptyList()): CommitResult {
         if (k.mainName() == "空格" && needsExplicitCommit) return commit(false)
         val d = navDir(k, keys)
-        if (d == 0) return CommitResult.NATIVE_SPACE
+        if (d == 0) {
+            exitSingleMode()
+            return CommitResult.NATIVE_SPACE
+        }
         move(d)
         return CommitResult.COMPLETED
     }
@@ -330,11 +359,74 @@ object Candidates {
     private var loadingFrom: List<String>? = null
     private val loadToken = Any()
 
+    fun exitSingleMode(keepSelection: Boolean = false) {
+        if (!singleMode) return
+        singleMode = false
+        loadingFrom = null
+        main.removeCallbacksAndMessages(loadToken)
+        cancelCommit()
+        if (!keepSelection || sel < 0) {
+            sel = 0
+            navigated = false
+            selectionLost = false
+            VirtualKeys.clearCandidateHighlight()
+        }
+    }
+
+    fun toggleSingles() {
+        if (request?.phase == Phase.DISPATCHED) return
+        if (singleMode) {
+            exitSingleMode(keepSelection = false)
+            if (current.isNotEmpty()) {
+                VirtualKeys.scrollCandidateBarTo(hostPositions.getOrElse(0) { 0 }, current[0])
+                Speaker.speak("全部候选，" + CharWords.candidate(current[0]))
+            }
+            return
+        }
+        singleMode = true
+        loadingFrom = null
+        main.removeCallbacksAndMessages(loadToken)
+        main.removeCallbacksAndMessages(token)
+        cancelCommit()
+        navigated = true
+        selectionLost = false
+        sel = -1
+        VirtualKeys.clearCandidateHighlight()
+        singlePages = 0
+        seekSingle(1)
+    }
+
+    private fun seekSingle(direction: Int, allowLoad: Boolean = true) {
+        val next = CandidatePages.nextSingle(current, sel, direction)
+        if (next >= 0) {
+            val prefix = if (sel < 0) "单字候选，" else ""
+            sel = next
+            VirtualKeys.scrollCandidateBarTo(hostPositions[next], current[next])
+            Sound.play("scroll")
+            Speaker.speak(prefix + CharWords.candidate(current[next]))
+        } else if (allowLoad && direction > 0 && hasMore != false && singlePages < 6) {
+            singlePages++
+            loadMore(current, sel)
+        } else {
+            Sound.play("boundary")
+            Speaker.speak(if (sel < 0) "没有单字候选" else "已到头，" + CharWords.candidate(current[sel]))
+        }
+    }
+
     private fun move(d: Int) {
         if (request?.phase == Phase.DISPATCHED) return
         request = null
         navigated = true
         selectionLost = false
+        if (singleMode) {
+            if (loadingFrom != null) {
+                Speaker.speak("正在查找单字")
+                return
+            }
+            singlePages = 0
+            seekSingle(d)
+            return
+        }
         val list = current
         if (list.isEmpty()) return
         val now = sel.coerceIn(0, list.size - 1)
@@ -355,7 +447,7 @@ object Candidates {
         }
         sel = n
         main.removeCallbacksAndMessages(token)
-        VirtualKeys.scrollCandidateBarTo(n, list[n])
+        VirtualKeys.scrollCandidateBarTo(hostPositions[n], list[n])
         Sound.play("scroll")
         L.i("候选切换到第${n + 1}个「${list[n]}」")
         Speaker.speak(CharWords.candidate(list[n]), replaceable = true)
@@ -364,30 +456,33 @@ object Candidates {
     /** 翻页：让豆包加载更多候选（和手指把候选栏划到最后一样） */
     private fun loadMore(list: List<String>, now: Int) {
         if (loadingFrom != null) return
+        fun unavailable(reason: String) {
+            Speaker.speak(if (singleMode && now < 0) "没有单字候选" else reason + CharWords.candidate(list[now]))
+        }
         val j = JniHooks.jni()
         if (j == null) {
             Sound.play("boundary")
-            Speaker.speak("当前无法加载更多候选，" + CharWords.candidate(list[now]))
+            unavailable("当前无法加载更多候选，")
             return
         }
         try {
             L.i("候选到最后一个，加载更多（快照 $snapId，现有 ${list.size} 个，hasMore=$hasMore）")
             loadingFrom = list
-            de.robv.android.xposed.XposedHelpers.callMethod(j, "onCandidateBarCandidateLoadMore", snapId)
             main.removeCallbacksAndMessages(loadToken)
             main.postAtTime({
                 if (loadingFrom != null) {
                     loadingFrom = null
                     L.i("加载更多候选超时（1500ms 无可用新结果）")
                     Sound.play("boundary")
-                    Speaker.speak("暂未取得更多候选，" + CharWords.candidate(list[now]))
+                    unavailable("暂未取得更多候选，")
                 }
             }, loadToken, android.os.SystemClock.uptimeMillis() + 1500)
+            de.robv.android.xposed.XposedHelpers.callMethod(j, "onCandidateBarCandidateLoadMore", snapId)
         } catch (t: Throwable) {
             loadingFrom = null
             L.hookError("Candidates.loadMore", t)
             Sound.play("boundary")
-            Speaker.speak("当前无法加载更多候选，" + CharWords.candidate(list[now]))
+            unavailable("当前无法加载更多候选，")
         }
     }
 
@@ -406,7 +501,7 @@ object Candidates {
             return
         }
         sel = firstNew
-        VirtualKeys.scrollCandidateBarTo(firstNew, list[firstNew])
+        VirtualKeys.scrollCandidateBarTo(hostPositions[firstNew], list[firstNew])
         Sound.play("scroll")
         L.i("加载更多后切换到第${firstNew + 1}个「${list[firstNew]}」，共 ${list.size} 个（引擎序号 ${engineIdx.firstOrNull()}..${engineIdx.lastOrNull()}）")
         Speaker.speak(CharWords.candidate(list[firstNew]))
@@ -475,6 +570,10 @@ object Candidates {
     private val emptyPinyinReasons = setOf("拼音栏已空", "无当前输入会话的候选", "拼音删空")
 
     private fun clearView(why: String) {
+        exitSingleMode()
+        hostPositions = emptyList()
+        hostSize = 0
+        engineIdsKnown = false
         if (pinyin.isNotEmpty() || current.isNotEmpty()) L.i("候选状态清空（$why）")
         request = null
         rawPositions = emptyMap()
@@ -530,11 +629,13 @@ object Candidates {
         val idx = (args.getOrNull(8) as? IntArray)?.takeIf { it.size == raw.size }
         val list = ArrayList<String>()
         val eng = ArrayList<Int>()
+        val rawIndices = ArrayList<Int>()
         for (k in raw.indices) {
             val e = idx?.get(k) ?: k
             if (e < 0) continue
             list.add(raw[k])
             eng.add(e)
+            rawIndices.add(k)
         }
         val positions = mutableMapOf<String, Int>()
         for ((position, word) in raw.withIndex()) {
@@ -565,17 +666,47 @@ object Candidates {
         val prevList = current
         val prevEng = engineIdx
         val moreFlag = RawSnapshot.parseHasMore(args)
-        val snapshot = RawSnapshot(py, list, eng, moreFlag)
+        val snapshot = RawSnapshot(py, list, eng, moreFlag, rawIndices, raw.size)
+        if (singleMode && (py != oldPy || isEnglishBoard() || !hasCandidates())) exitSingleMode()
         val waiting = loadingFrom
         if (snapshot != lastSnapshot) {
             lastSnapshot = snapshot
             hasMore = moreFlag
             if (waiting != null && py == oldPy) {
                 val merged = CandidatePages.merge(prevList, prevEng, list, eng, hasEngineIdx = idx != null)
+                // 累计快照沿用原始下标；增量快照以重叠项或上一页末尾定位。
+                if (merged.items == list && merged.engineIdx == eng) {
+                    hostPositions = rawIndices
+                    hostSize = raw.size
+                    engineIdsKnown = idx != null
+                } else if (merged.firstNew >= 0) {
+                    val previous = prevEng.indices.associateBy { Identity(prevList[it], prevEng[it]) }
+                    val incoming = eng.indices.associateBy { Identity(list[it], eng[it]) }
+                    val anchor = eng.indices.firstOrNull { Identity(list[it], eng[it]) in previous }
+                    val offset = anchor?.let {
+                        hostPositions[previous.getValue(Identity(list[it], eng[it]))] - rawIndices[it]
+                    } ?: hostSize
+                    hostPositions = hostPositions + (merged.firstNew until merged.items.size).map {
+                        offset + rawIndices[incoming.getValue(Identity(merged.items[it], merged.engineIdx[it]))]
+                    }
+                    hostSize = maxOf(hostSize, offset + raw.size)
+                    engineIdsKnown = false // 增量页可能复用序号，改走位置和词文校验。
+                }
                 current = merged.items
                 engineIdx = merged.engineIdx
                 pinyin = py
-                if (hasCandidates()) afterLoad(waiting, merged.items, merged.firstNew) else loadingFrom = null
+                if (singleMode) {
+                    // 推迟下一页请求，允许输入事件取消，并避免同步回调递归。
+                    main.removeCallbacksAndMessages(loadToken)
+                    main.postAtTime({
+                        if (singleMode && loadingFrom === waiting) {
+                            loadingFrom = null
+                            ServiceHooks.guarded("单字候选翻页") {
+                                if (VirtualKeys.enabled && hasCandidates()) seekSingle(1) else exitSingleMode()
+                            }
+                        }
+                    }, loadToken, android.os.SystemClock.uptimeMillis())
+                } else if (hasCandidates()) afterLoad(waiting, merged.items, merged.firstNew) else loadingFrom = null
             } else {
                 if (waiting != null) {
                     loadingFrom = null
@@ -584,12 +715,19 @@ object Candidates {
                 val oldWord = prevList.getOrNull(sel)
                 val relocated = if (navigated && oldPy == py && prevList.count { it == oldWord } == 1)
                     list.indices.singleOrNull { list[it] == oldWord } else null
+                hostPositions = rawIndices
+                hostSize = raw.size
+                engineIdsKnown = idx != null
                 current = list
                 engineIdx = eng
                 pinyin = py
-                if (relocated != null && !selectionLost) {
+                if (singleMode) {
+                    sel = list.indices.firstOrNull { list[it] == oldWord && eng[it] == prevEng.getOrNull(sel) } ?: -1
+                    if (sel >= 0) VirtualKeys.scrollCandidateBarTo(hostPositions[sel], list[sel])
+                    else seekSingle(1, allowLoad = false)
+                } else if (relocated != null && !selectionLost) {
                     sel = relocated
-                    VirtualKeys.scrollCandidateBarTo(sel, list[sel])
+                    VirtualKeys.scrollCandidateBarTo(hostPositions[sel], list[sel])
                 } else {
                     selectionLost = navigated
                     sel = 0
@@ -598,7 +736,7 @@ object Candidates {
             }
         }
         FullscreenMode.onCandidateStateChanged(if (origin.isAssociative()) "联想候选" else "候选快照")
-        if (origin.isAssociative()) {
+        if (singleMode || origin.isAssociative()) {
             // 纯联想态不再自动朗读联想首项，避免确认候选后多念一句干扰输入
             return
         }

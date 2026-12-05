@@ -177,6 +177,15 @@ public final class ReaderEchoCheck {
         check(rapid.consumePending().getFirst() == 0); // 消费即清空
 
         // CandidatePages：分页追加、累计全量、滑动窗口均保留上一页以便向左翻回
+        java.util.List<String> mixed = java.util.Arrays.asList("你好", "a", "😀", "𠀀", "词组", "〇", "〇");
+        check(CandidatePages.INSTANCE.nextSingle(mixed, -1, 1) == 3);
+        check(CandidatePages.INSTANCE.nextSingle(mixed, 3, 1) == 5);
+        check(CandidatePages.INSTANCE.nextSingle(mixed, 5, 1) == 6);
+        check(CandidatePages.INSTANCE.nextSingle(mixed, 5, -1) == 3);
+        check(CandidatePages.INSTANCE.nextSingle(mixed, 3, -1) == -1);
+        check(CandidatePages.INSTANCE.nextSingle(mixed, 6, 1) == -1);
+        check(CandidatePages.INSTANCE.nextSingle(mixed.subList(0, 3), -1, 1) == -1);
+
         CandidatePages.Merged p1 = CandidatePages.INSTANCE.merge(
                 java.util.Arrays.asList("你", "泥"),
                 java.util.Arrays.asList(0, 1),

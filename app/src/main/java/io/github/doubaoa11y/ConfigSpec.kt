@@ -155,7 +155,7 @@ object ConfigSpec {
         Item("fsDrag", "启用拖动手势", false, Group.GESTURE,
             "提示：按住不放往一个方向拖动，按设定的间隔反复执行这个方向的动作，适合连续移动光标、连续删字"),
         Item("fsAssociateCandidate", "使用候选词手势选择联想词", false, Group.GESTURE,
-            "提示：默认单指左右滑动移动，下滑上屏，上滑清空。开启后可使用该手势操作联想词"),
+            "提示：默认单指左右滑动选择候选，双击上屏，上滑清空。中文键盘下滑切换单字候选。开启后也可用这些手势操作联想词"),
         Item("fsSpeakAction", "执行手势后朗读结果", true, Group.FIXED,
             "提示：关掉后手势照做，只是不读“已删除”“行尾”这类结果提示"),
         Item("fsSpeakChar", "移动光标时朗读字词", true, Group.FIXED,
@@ -163,7 +163,7 @@ object ConfigSpec {
         Item("fsCursorExplainWord", "移动光标时解释字词", true, Group.GESTURE),
         Item("fsCursorExplainLetter", "移动光标时解释英文字母", false, Group.GESTURE),
         Item("fsCandidateFirst", "有候选时优先操作候选", true, Group.FIXED,
-            "提示：正在打拼音、候选栏里有候选时，单击或双击上屏候选，左右滑动切换候选；关掉后按下面每个手势配的动作执行"),
+            "提示：正在打拼音、候选栏里有候选时，双击或短按空格上屏，左右滑动选择，下滑切换单字候选；关掉后按下面每个手势配的动作执行"),
         // 调试
         Item("logDraw", "记录文字绘制", false, Group.DEBUG),
         Item("logRect", "记录按键背景", false, Group.DEBUG),

@@ -502,7 +502,7 @@ class GestureLayer(ctx: Context) : View(ctx) {
 
     private fun hasDoubleTapAction(): Boolean {
         if (ClipboardNav.hasPending()) return true
-        if (Config.b("fsCandidateFirst") && !EditOptions.isFresh() &&
+        if (Config.b("fsCandidateFirst") && (Candidates.singleMode || !EditOptions.isFresh()) &&
             Candidates.hasCandidates() && !EditActions.isSelecting
         ) return true
         return GestureMap.actionOf(ConfigSpec.G_SINGLE_DOUBLE_TAP) != ConfigSpec.ACT_NONE
@@ -551,12 +551,12 @@ class GestureLayer(ctx: Context) : View(ctx) {
     /**
      * 这一下单击要不要等双击窗口。
      *
-     * 有候选时单击是“上屏候选”，删字、粘贴、发送、清空这些也是一下就改不回来的，
+     * 有候选时单击可能是双击上屏的第一拍，删字、粘贴、发送、清空这些也是一下就改不回来的，
      * 必须先确认用户不是双击；其余（朗读、移动、切换选项）抬手就做。
      */
     private fun tapDelayNeeded(): Boolean {
         if (ClipboardNav.hasPending()) return true
-        if (Config.b("fsCandidateFirst") && !EditOptions.isFresh() &&
+        if (Config.b("fsCandidateFirst") && (Candidates.singleMode || !EditOptions.isFresh()) &&
             Candidates.hasCandidates() && !EditActions.isSelecting
         ) return true
         // 双击槽位绑着动作：这一下可能是双击的前半，不能马上把单击的事做掉，
@@ -687,7 +687,7 @@ class GestureLayer(ctx: Context) : View(ctx) {
                     ClipboardNav.clearPending()
                 }
             }
-            // 候选优先：候选栏有候选的时候，左右滑切候选、上滑清空、下滑/单击/双击上屏。
+            // 候选优先：候选栏有候选的时候，左右滑切候选、上滑清空、中文下滑切换单字、双击上屏。
             //
             // 前提是这批候选**是打字带出来的**（Candidates.fromTyping）：移动光标（上一句、下一句、
             // 移动一个字）之后豆包也会弹联想候选，那时候左右滑必须还是移动光标，
@@ -705,11 +705,15 @@ class GestureLayer(ctx: Context) : View(ctx) {
             ) {
                 val tapSlot = slot == ConfigSpec.G_SINGLE_TAP || slot == ConfigSpec.G_SINGLE_DOUBLE_TAP
                 val upDown = slot == ConfigSpec.G_SINGLE_UP || slot == ConfigSpec.G_SINGLE_DOWN
-                val skipForEditOption = tapSlot && EditOptions.isFresh()
+                val skipForEditOption = tapSlot && !Candidates.singleMode && EditOptions.isFresh()
                 if (!skipForEditOption) {
-                    if (tapSlot || upDown) {
+                    if (upDown || slot == ConfigSpec.G_SINGLE_DOUBLE_TAP || (tapSlot && Candidates.isEnglishBoard())) {
                         if (Config.b("fsHaptic")) Haptic.tick()
-                        if (slot == ConfigSpec.G_SINGLE_UP) KeyboardOps.clearCandidate() else GestureMap.commitCandidate()
+                        when {
+                            slot == ConfigSpec.G_SINGLE_UP -> KeyboardOps.clearCandidate()
+                            slot == ConfigSpec.G_SINGLE_DOWN && !Candidates.isEnglishBoard() -> Candidates.toggleSingles()
+                            else -> GestureMap.commitCandidate()
+                        }
                         lastAt = SystemClock.uptimeMillis()
                         return
                     }

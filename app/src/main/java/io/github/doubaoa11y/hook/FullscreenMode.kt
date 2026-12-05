@@ -480,6 +480,7 @@ object FullscreenMode {
     // ---------------- 退全屏 ----------------
 
     private fun detach(why: String) {
+        Candidates.exitSingleMode()
         if (active || layer != null) KeyboardViewHooks.cancelModuleStream()
         val was = active
         active = false

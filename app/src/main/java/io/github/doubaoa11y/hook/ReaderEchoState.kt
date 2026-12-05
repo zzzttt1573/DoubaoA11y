@@ -253,6 +253,12 @@ class RapidMoveDetector(private val maxGapMs: Long = 150L) {
  * 统一按引擎序号（或文本去重）保留之前已加载的页，确保翻到下一页后向左滑能无缝回到上一页。
  */
 object CandidatePages {
+    /** 返回未筛选候选表中的下标，-1 表示该方向没有单汉字。 */
+    fun nextSingle(items: List<String>, selected: Int, direction: Int): Int {
+        val range = if (direction > 0) (selected + 1)..items.lastIndex else (selected - 1) downTo 0
+        return range.firstOrNull { io.github.doubaoa11y.Han.isSingleHan(items[it]) } ?: -1
+    }
+
     data class Merged(val items: List<String>, val engineIdx: List<Int>, val firstNew: Int)
 
     fun merge(

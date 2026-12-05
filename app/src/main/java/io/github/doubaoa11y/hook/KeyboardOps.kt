@@ -54,6 +54,7 @@ object KeyboardOps {
 
     /** 联想只点关闭按钮。1.5.8 组字使用原生滑删，旧版依次尝试上滑清空、组字退格及 preedit。 */
     fun clearCandidate(): Boolean {
+        Candidates.exitSingleMode()
         val typing = Candidates.engineTyping() == true
         val assoc = Candidates.isAssociative
         if (!Candidates.hasVisibleCandidates() && !typing) {

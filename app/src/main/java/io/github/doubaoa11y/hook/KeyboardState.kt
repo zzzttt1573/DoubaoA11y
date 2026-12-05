@@ -63,7 +63,10 @@ object KeyboardState {
     private var boardType: String? = null
     fun onBoard(type: String?, kbd: Int?) {
         val name = nameOf(type, kbd)
-        if (boardName != name || boardType != type) MicrosoftShuangpin.reset()
+        if (boardName != name || boardType != type) {
+            Candidates.exitSingleMode()
+            MicrosoftShuangpin.reset()
+        }
         boardType = type
         boardName = name
         if (name !in notChinese && !name.startsWith("键盘 ")) lastChinese = name
