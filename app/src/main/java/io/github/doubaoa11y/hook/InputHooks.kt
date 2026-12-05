@@ -1,8 +1,6 @@
 package io.github.doubaoa11y.hook
 
 import android.inputmethodservice.InputMethodService
-import android.os.Handler
-import android.os.Looper
 import android.view.KeyEvent
 import android.view.inputmethod.InputConnection
 import java.util.Collections
@@ -15,19 +13,6 @@ import java.util.Collections
 object InputHooks {
     private val hookedClasses = Collections.synchronizedSet(HashSet<Class<*>>())
     private val I = Int::class.javaPrimitiveType!!
-
-    private val main = Handler(Looper.getMainLooper())
-
-    /**
-     * 删字之后编辑框可能空了：隔一会儿问一次，好把编辑选项换回“粘贴 / 收起键盘”。
-     * 删除是逐次触发的（长按连删会连着来），所以合并一下。
-     */
-    private val emptyCheck = Runnable { EditOptions.refresh("删字后") }
-
-    fun noteDeleted() {
-        main.removeCallbacks(emptyCheck)
-        main.postDelayed(emptyCheck, 90)
-    }
 
     /** 上屏监听（后面阶段用来朗读上屏内容） */
     private val commitListeners = ArrayList<(InputConnection, String, Int) -> Unit>()
@@ -102,6 +87,7 @@ object InputHooks {
     private val mutationDepth = ThreadLocal<MutableMap<String, Int>>()
     private const val ENTERED = "doubao.echo.entered"
     private const val ROOT = "doubao.echo.root"
+    private const val READER_SESSION = "doubao.echo.readerSession"
     private const val SNAPSHOT = "doubao.echo.snapshot"
     private const val INTERCEPTED = "doubao.echo.intercepted"
 
@@ -136,7 +122,12 @@ object InputHooks {
             } catch (t: Throwable) { L.hookError("Voice.intercept", t) }
             if (!intercepted && ic != null) {
                 val snap = when {
-                    name == "commitText" || name == "setComposingText" -> TypingEcho.snapshotForInput(ic)
+                    name == "commitText" || name == "setComposingText" -> {
+                        if (A11yState.readerOwnsEditor) {
+                            p.setObjectExtra(READER_SESSION, TypingEcho.session)
+                            null
+                        } else TypingEcho.snapshotForInput(ic)
+                    }
                     isDeletion(name, p.args) -> TypingEcho.snapshotForDelete(ic)
                     else -> null
                 }
@@ -152,24 +143,20 @@ object InputHooks {
             val ic = p.thisObject as? InputConnection ?: return@SafeHook
             val text = p.args.firstOrNull() as? CharSequence
             when (name) {
-                "setComposingText" -> {
+                "setComposingText", "commitText" -> {
                     val value = text?.toString().orEmpty()
-                    for (listener in composingListeners) try { listener(ic, value) } catch (t: Throwable) { L.hookError("IC.composing", t) }
-                    if (value.isNotBlank()) {
-                        EditOptions.markTyped()
-                        ClipboardNav.onTyping()
+                    if (name == "setComposingText") {
+                        for (listener in composingListeners) try { listener(ic, value) } catch (t: Throwable) { L.hookError("IC.composing", t) }
                     }
-                    TypingEcho.successful(ic, name, value, p.getObjectExtra(SNAPSHOT) as? TypingEcho.Snapshot)
-                }
-                "commitText" -> {
-                    val value = text?.toString().orEmpty()
-                    if (value.isNotBlank()) {
-                        EditOptions.markTyped()
-                        ClipboardNav.onTyping()
+                    if (value.isEmpty()) EditOptions.invalidate() else EditOptions.markTyped()
+                    if (value.isNotBlank()) ClipboardNav.onTyping()
+                    if (name == "commitText") {
+                        for (listener in commitListeners) try { listener(ic, value, p.args[1] as Int) } catch (t: Throwable) { L.hookError("IC.commit", t) }
                     }
-                    for (listener in commitListeners) try { listener(ic, value, p.args[1] as Int) } catch (t: Throwable) { L.hookError("IC.commit", t) }
-                    TypingEcho.successful(ic, name, value, p.getObjectExtra(SNAPSHOT) as? TypingEcho.Snapshot)
-                    if (KeyboardOps.isWatchingOrganize) KeyboardOps.onEditorTextMayHaveChanged()
+                    val started = p.getObjectExtra(READER_SESSION) as? Long
+                    if (started != null) TypingEcho.readerWrite(ic, name, value, started)
+                    else TypingEcho.successful(ic, name, value, p.getObjectExtra(SNAPSHOT) as? TypingEcho.Snapshot)
+                    if (name == "commitText" && KeyboardOps.isWatchingOrganize) KeyboardOps.onEditorTextMayHaveChanged()
                 }
                 "finishComposingText" -> {
                     for (listener in finishListeners) try { listener(ic) } catch (t: Throwable) { L.hookError("IC.finish", t) }
@@ -178,7 +165,7 @@ object InputHooks {
                 "deleteSurroundingText", "deleteSurroundingTextInCodePoints", "sendKeyEvent" -> {
                     if (isDeletion(name, p.args)) {
                         for (listener in deleteListeners) try { listener(ic) } catch (t: Throwable) { L.hookError("IC.delete", t) }
-                        noteDeleted()
+                        EditOptions.invalidate()
                         TypingEcho.deleted(ic, p.getObjectExtra(SNAPSHOT) as? TypingEcho.Snapshot)
                     }
                 }

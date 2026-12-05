@@ -36,6 +36,8 @@ object VirtualKeys {
         var focused = HOST
         var hovered = HOST
         var signature = ""
+        var hidden: Boolean? = null
+        var scheduledHidden: Boolean? = null
     }
 
     private val states = WeakHashMap<View, State>()
@@ -93,7 +95,17 @@ object VirtualKeys {
         return ks
     }
 
-    /** 绘制后调用：按键变了就通知读屏刷新 */
+    private fun subtreeHidden(host: View) = liftFor(host) || CustomToolbar.editing() || EditPanel.isOpen
+
+    fun visibilityChanged(host: View): Boolean {
+        val s = state(host)
+        val hidden = subtreeHidden(host)
+        val changed = hidden != s.scheduledHidden
+        s.scheduledHidden = hidden
+        return changed
+    }
+
+    /** 隐藏子树仍更新键表，但只在可见性切换或可见键变化时通知读屏。 */
     fun onTableChanged(v: View): Boolean {
         if (!enabled) return false
         main.removeCallbacksAndMessages(v)
@@ -105,7 +117,10 @@ object VirtualKeys {
                 KeyboardState.onKeys(ks)
                 val sig = ks.joinToString("|") { "${it.rect.flattenToString()}=${it.speakable()}" }
                 s.signature = sig
-                if (sig != old) {
+                val hidden = subtreeHidden(v)
+                val visibilityChanged = s.hidden != hidden
+                s.hidden = hidden
+                if (visibilityChanged || (!hidden && sig != old)) {
                     val e = obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
                     e.contentChangeTypes = AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE
                     e.setSource(v)
@@ -136,14 +151,13 @@ object VirtualKeys {
         private fun hostNode(host: View): AccessibilityNodeInfo {
             val info = AccessibilityNodeInfo.obtain(host)
             host.onInitializeAccessibilityNodeInfo(info)
-            val ks = refreshKeys(host)
-            if (liftFor(host) || CustomToolbar.editing() || EditPanel.isOpen) {
+            if (subtreeHidden(host)) {
                 // 焦点保留模式或被定制工具栏/编辑面板盖住：键盘对读屏不可见，焦点不落进底层按键
                 info.contentDescription = null
                 info.isVisibleToUser = false
                 info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_ACCESSIBILITY_FOCUS)
             } else {
-                for (i in ks.indices) info.addChild(host, i)
+                for (i in refreshKeys(host).indices) info.addChild(host, i)
             }
             info.className = "android.inputmethodservice.KeyboardView"
             info.contentDescription = "豆包键盘"

@@ -129,10 +129,11 @@ class DrawTable(var windowName: String) {
     var dumpRevision = 0L
     var lastDumpText: String? = null
 
+    @JvmOverloads
     @JvmName("scheduleAccessibilityIfChanged")
-    internal inline fun scheduleAccessibilityIfChanged(schedule: () -> Boolean) {
+    internal inline fun scheduleAccessibilityIfChanged(visibilityChanged: Boolean = false, schedule: () -> Boolean) {
         val current = revision
-        if (current != accessibilityRevision && schedule()) accessibilityRevision = current
+        if ((visibilityChanged || current != accessibilityRevision) && schedule()) accessibilityRevision = current
     }
 
     /** 本帧画过预览气泡，之后的绘制项都属于气泡 */

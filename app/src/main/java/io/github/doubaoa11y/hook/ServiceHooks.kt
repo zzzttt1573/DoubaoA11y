@@ -39,6 +39,7 @@ object ServiceHooks {
                 val pulled = appContext?.let { Config.pull(it) } == true
                 if (pulled) ToolbarInject.refreshToolbar()
                 EditOptions.reset()
+                EditOptions.onSelection(ei?.initialSelStart ?: -1, ei?.initialSelEnd ?: -1)
                 EditActions.onWindowHidden()
                 ClipboardNav.onKeyboardShown()
                 val identity = "${ei?.packageName}/${ei?.fieldId}/${ei?.inputType}"
@@ -63,6 +64,7 @@ object ServiceHooks {
             val newSelEnd = a[3] as? Int ?: -1
             val candStart = a[4] as? Int ?: -1
             val candEnd = a[5] as? Int ?: -1
+            EditOptions.onSelection(newSelStart, newSelEnd)
             Candidates.onExternalSelection(newSelStart, newSelEnd, candStart, candEnd)
             EditActions.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd)
             if (KeyboardOps.isWatchingOrganize) KeyboardOps.onEditorTextMayHaveChanged()
@@ -95,7 +97,6 @@ object ServiceHooks {
             ModuleEntries.toolbar()
             if (FullscreenMode.wanted) {
                 EditActions.onWindowShown()
-                EditOptions.onKeyboardShown()
             }
             Speaker.prepareTts()
             ViewA11yHooks.service?.window?.window?.decorView?.let { StretchPanel.watch(it) }
@@ -173,7 +174,7 @@ object ServiceHooks {
         guarded("ReaderControl.hidden") { ReaderControl.hidden() }
         guarded("TatansBridge.onHidden") { TatansBridge.onHidden() }
         guarded("FullscreenMode.onWindowHidden") { FullscreenMode.onWindowHidden() }
-        guarded("EditOptions.onKeyboardHidden") { EditOptions.onKeyboardHidden() }
+        guarded("EditOptions.reset") { EditOptions.reset() }
         guarded("EditActions.onWindowHidden") { EditActions.onWindowHidden() }
         guarded("ClipboardNav.onKeyboardHidden") { ClipboardNav.onKeyboardHidden() }
         guarded("Speaker.stop") { Speaker.stop() }
@@ -463,7 +464,7 @@ object ServiceHooks {
         ToolbarInject.refreshToolbar()
         Sound.onConfigChanged()
         Haptic.refresh()
-        if (!FullscreenMode.wanted) EditOptions.onKeyboardHidden()
+        if (!FullscreenMode.wanted) EditOptions.reset()
         if (!A11yState.moduleOn || Config.b("speakByReader")) Speaker.stop()
         if (cmd == ConfigSpec.CMD_DUMP) {
             L.forceUntil = android.os.SystemClock.uptimeMillis() + 3000

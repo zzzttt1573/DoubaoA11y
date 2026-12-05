@@ -483,7 +483,6 @@ object FullscreenMode {
         if (active || layer != null) KeyboardViewHooks.cancelModuleStream()
         val was = active
         active = false
-        ServiceHooks.guarded("FullscreenMode.detach.EditOptions.onKeyboardHidden") { EditOptions.onKeyboardHidden() }
         // 键盘收起就把编辑选项轮盘复位，下次弹出从“全选”开始
         ServiceHooks.guarded("FullscreenMode.detach.EditOptions.reset") { EditOptions.reset() }
         // 全屏触摸层（上半屏手势 + 键盘区自建触摸浏览）的状态一并清掉

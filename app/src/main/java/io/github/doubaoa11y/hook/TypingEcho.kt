@@ -11,7 +11,8 @@ import java.util.WeakHashMap
 object TypingEcho {
     private val main = Handler(Looper.getMainLooper())
     private val composing = WeakHashMap<InputConnection, Composing>()
-    private var session = 0L
+    var session = 0L
+        private set
     private var deletion: PendingDelete? = null
     private var suppressDeleteUntil = 0L
     private var suppressInputUntil = 0L
@@ -63,7 +64,18 @@ object TypingEcho {
         if (!observing() || !InputPrivacy.mayRead()) return null
         return readSnapshot(ic)
     }
+    fun readerWrite(ic: InputConnection, name: String, argument: String, started: Long) {
+        if (session != started || !A11yState.readerOwnsEditor || ic !== ViewA11yHooks.service?.currentInputConnection ||
+            !enabled || inputSuppressed() || !InputPrivacy.mayRead() || InputPrivacy.isCurrentPassword()) return
+        composing.remove(ic)
+        if (argument.isEmpty()) return
+        val commit = name == "commitText"
+        if (Voice.acceptSuccessfulWrite(argument, commit)) return
+        if (commit && inputEchoOn) Speaker.echo(argument)
+    }
+
     private fun readSnapshot(ic: InputConnection): Snapshot? {
+        if (A11yState.readerOwnsEditor) return null
         return try {
             val request = ExtractedTextRequest().apply { hintMaxChars = 8192; hintMaxLines = 100 }
             val value = ic.getExtractedText(request, 0) ?: return null

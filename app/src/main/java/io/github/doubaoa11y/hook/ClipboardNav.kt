@@ -278,7 +278,7 @@ object ClipboardNav {
         val label = formatPasteLabel(text)
         Speaker.unmute()
         Speaker.echo(GestureSpeechFormat.pasted(label, text.length))
-        EditOptions.refresh("剪贴板双击粘贴")
+        EditOptions.markTyped()
         L.i("剪贴板双击粘贴成功：长度=${text.length}")
         return true
     }

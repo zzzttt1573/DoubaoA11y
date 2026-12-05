@@ -316,7 +316,10 @@ object KeyboardViewHooks {
         if (!A11yState.recording) return
         val t = table(v)
         if (Config.b("logOtherDraw")) L.v("onDraw 结束 窗口=${t.windowName} 绘制项=${t.items.size}")
-        t.scheduleAccessibilityIfChanged { VirtualKeys.onTableChanged(v as View) }
+        val host = v as View
+        if (VirtualKeys.enabled) {
+            t.scheduleAccessibilityIfChanged(VirtualKeys.visibilityChanged(host)) { VirtualKeys.onTableChanged(host) }
+        }
         if (t.dumpRevision != t.revision && Config.b("dumpAfterDraw")) {
             // 等绘制停下来 300 毫秒再输出，避免动画期间刷屏
             main.removeCallbacks(dumpRunnable)

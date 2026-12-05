@@ -243,9 +243,11 @@ object EditActions {
     }
 
     private fun checkSelectionAfterDelete(delayMs: Long, clearWithoutConnection: Boolean, reason: String) {
+        // 读屏自身的编辑框通过 onUpdateSelection 收起选择态，避免删字后反查全文。
+        if (A11yState.readerOwnsEditor) return
         val generation = selectionGeneration
         main.postDelayed({
-            if (generation != selectionGeneration || !selecting) return@postDelayed
+            if (A11yState.readerOwnsEditor || generation != selectionGeneration || !selecting) return@postDelayed
             val connection = ic()
             if (connection == null && !clearWithoutConnection) return@postDelayed
             if (connection?.let { snapshot(it) }?.hasSelection != true) clearSelectionState(reason)
@@ -1771,7 +1773,7 @@ object EditActions {
         val count = removed.codePointCount(0, removed.length)
         val msg = GestureSpeechFormat.deleted(plainLabel(removed), count)
         scheduleAfterSelection(msg, afterSelMs = d, fallbackMs = SelectionOverrideTiming.fallbackMs(d))
-        main.postDelayed({ EditOptions.refresh(reason) }, 140)
+        EditOptions.invalidate()
     }
 
     private fun charBefore(): Char? = try {
@@ -1848,7 +1850,7 @@ object EditActions {
             if (changed) {
                 Speaker.speak("已撤销")
                 postEdit(ic, generation, 90) { readLine(quiet = true) }
-                postEdit(ic, generation, 140) { EditOptions.refresh("撤销") }
+                EditOptions.invalidate()
                 return@postEdit
             }
             if (ctxOk && before != null) {
@@ -1860,7 +1862,7 @@ object EditActions {
                     if (changed2) {
                         Speaker.speak("已撤销")
                         postEdit(ic, generation, 90) { readLine(quiet = true) }
-                        postEdit(ic, generation, 140) { EditOptions.refresh("撤销") }
+                        EditOptions.invalidate()
                     } else {
                         Speaker.speak("没有可撤销的内容")
                     }
@@ -1868,7 +1870,7 @@ object EditActions {
             } else if (ctxOk || before == null) {
                 Speaker.speak("已撤销")
                 postEdit(ic, generation, 90) { readLine(quiet = true) }
-                postEdit(ic, generation, 140) { EditOptions.refresh("撤销") }
+                EditOptions.invalidate()
             } else {
                 Speaker.speak("这个输入框不支持撤销")
             }
@@ -1956,7 +1958,7 @@ object EditActions {
         val d = textChangeDelayMs()
         scheduleAfterSelection(GestureSpeechFormat.cleared(count), afterSelMs = d, fallbackMs = SelectionOverrideTiming.fallbackMs(d))
         // 清空了：编辑菜单回到“粘贴 / 收起键盘”，默认停在粘贴
-        main.postDelayed({ EditOptions.refresh("清空文本") }, 140)
+        EditOptions.invalidate()
     }
 
     /** 字符统计 */
@@ -2210,7 +2212,7 @@ object EditActions {
                 finishSelection()
                 if (EditOptions.isSelecting) EditOptions.selectionEnded()
                 Sound.play("gesture")
-                main.postDelayed({ EditOptions.refresh("剪切") }, 140)
+                EditOptions.invalidate()
             } else {
                 Sound.play("boundary")
                 Speaker.unmute()
@@ -2274,7 +2276,7 @@ object EditActions {
                 Speaker.echo(GestureSpeechFormat.pasted(label, raw.length))
                 L.i("粘贴成功：字数 ${before.length} → ${now.length}")
                 // 粘进来字以后编辑菜单要换成完整那套（并从“粘贴”回到“双击跳行首行尾”）
-                EditOptions.refresh("粘贴成功")
+                EditOptions.invalidate()
                 return@postDelayed
             }
             if (ok && clip.isNullOrEmpty() && after != null) {

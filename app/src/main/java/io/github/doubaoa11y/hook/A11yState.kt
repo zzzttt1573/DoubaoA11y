@@ -32,6 +32,13 @@ object A11yState {
     var readerPackage: String = ""
         private set
 
+    // 使用缓存的读屏包名，避免读屏反查键盘节点时两个主线程互等。
+    val readerOwnsEditor: Boolean
+        get() {
+            val reader = readerPackage
+            return reader.isNotEmpty() && reader == ViewA11yHooks.service?.currentInputEditorInfo?.packageName
+        }
+
     /** 已启用的无障碍服务包名集合（合并 AccessibilityManager 与 Secure 设置，供热路径零 IPC 读取） */
     @Volatile
     var enabledPackages: Set<String> = emptySet()

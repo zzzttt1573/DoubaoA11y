@@ -1,7 +1,5 @@
 package io.github.doubaoa11y.hook
 
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import io.github.doubaoa11y.ConfigSpec
 
@@ -19,8 +17,6 @@ import io.github.doubaoa11y.ConfigSpec
  */
 object EditOptions {
 
-    private val main = Handler(Looper.getMainLooper())
-
     private var selectedId: Int? = null
 
     /** 最近一次切换选项的时间：刚切完（2 秒内）双击就是在执行它，不去抢候选 */
@@ -31,18 +27,7 @@ object EditOptions {
 
     private var state = EditorMenuState()
 
-    /** 键盘显示中：只有这时候才值得盯着编辑框 */
-    @Volatile
-    private var keyboardUp = false
-
-    /** 兜底轮询开着没有 */
-    private var watching = false
-
-    /** 空着的时候查得勤一点：要尽快从“粘贴/收起键盘”切回完整列表 */
-    private const val WATCH_EMPTY_MS = 300L
-
-    /** 有字的时候只需要发现“被清空了”，慢一点省电省跨进程 */
-    private const val WATCH_FULL_MS = 1200L
+    private var needsEmptyCheck = true
 
     @Volatile
     private var cachedEditOptionsRaw: String? = null
@@ -66,69 +51,20 @@ object EditOptions {
         } else state.available(parsedEditOptions())
 
     val size: Int get() = ids.size
-    val editorEmpty: Boolean get() = state.empty == true
 
-    /**
-     * 重新问一次编辑框有没有内容（关键节点调用：换输入框、键盘显示、上屏、删除、粘贴…）。
-     *
-     * 真正的判断收敛在 [apply]，这里只负责跨进程问一次。
-     */
-    fun refresh(why: String) {
-        if (!FullscreenMode.wanted || !FullscreenMode.active) return
-        apply(EditActions.editorEmpty(), why)
+    /** 编辑操作可能改变内容，实际浏览菜单时再查。 */
+    fun invalidate() {
+        needsEmptyCheck = true
+        state = EditorMenuState()
     }
 
-    /**
-     * 键盘显示：开始盯编辑框。
-     *
-     * 首查故意晚一点点（[ServiceHooks] 那边已经延迟过），因为弹键盘的瞬间
-     * `getCurrentInputConnection` 可能还没接上，太早问会一律判成空。
-     */
-    fun onKeyboardShown() {
-        keyboardUp = true
-        refresh("键盘显示")
-        startWatch()
-    }
-
-    /** 键盘收起：停掉轮询，不留下一条空转的延迟任务 */
-    fun onKeyboardHidden() {
-        keyboardUp = false
-        stopWatch()
-    }
-
-    private fun startWatch() {
-        if (watching) return
-        watching = true
-        main.removeCallbacks(tick)
-        main.postDelayed(tick, WATCH_EMPTY_MS)
-        L.i("编辑菜单开始盯着编辑框（空=$editorEmpty）")
-    }
-
-    private fun stopWatch() {
-        if (!watching) return
-        watching = false
-        main.removeCallbacks(tick)
-        L.i("编辑菜单停止盯着编辑框")
-    }
-
-    /**
-     * 兜底轮询：不管文字是打字、语音、长按粘贴、自动纠错还是别的应用写进来的，
-     * 这里都能发现，然后走和 [refresh] 同一套切换逻辑。
-     */
-    private val tick = object : Runnable {
-        override fun run() {
-            if (!watching) return
-            if (!keyboardUp || !FullscreenMode.wanted || !FullscreenMode.active) {
-                stopWatch()
-                return
-            }
-            try {
-                apply(EditActions.editorEmpty(), "轮询")
-            } catch (t: Throwable) {
-                L.hookError("EditOptions 轮询", t)
-            }
-            if (watching) main.postDelayed(this, if (state.empty != false) WATCH_EMPTY_MS else WATCH_FULL_MS)
-        }
+    fun onSelection(start: Int, end: Int) {
+        // 光标在开头也可能是非空文本；只有正偏移能证明框内有字。
+        val valid = start >= 0 && end >= 0
+        val hasText = valid && (start > 0 || end > 0)
+        needsEmptyCheck = !hasText
+        state = EditorMenuState(empty = if (hasText) false else null,
+            selected = if (valid) start != end else null)
     }
 
     /** 刷新编辑框状态：尽量保持当前停靠的轮盘项（如语音输入开始后空框变有字，不回跳到第一项） */
@@ -143,12 +79,14 @@ object EditOptions {
     }
 
     fun markTyped() {
+        needsEmptyCheck = false
         state = EditorMenuState(empty = false, selected = false)
         backToDefault()
     }
 
     /** 换输入框、键盘收起时回到第一项，并把动态项收起来 */
     fun reset() {
+        needsEmptyCheck = true
         state = EditorMenuState()
         selectedId = null
         navAt = 0L
@@ -160,6 +98,7 @@ object EditOptions {
 
     /** 进入选择态：动态项变成“剪切/复制/删除文本/取消选择”，光标停在第一项（剪切）上 */
     fun enterSelection() {
+        needsEmptyCheck = false
         state = EditActions.editorEmpty()
         dynamicOpen = true
         selectedId = ids.firstOrNull()
@@ -181,8 +120,8 @@ object EditOptions {
     fun keyTyped() {
         val wasDynamic = dynamicOpen
         dynamicOpen = false
-        // 打了字编辑框就有内容了：列表切回完整那套，并停在“双击跳转行首行尾”
-        state = EditorMenuState(empty = false, selected = false)
+        // 摸到按键也可能只修改拼音，等成功写入再确认有字。
+        invalidate()
         backToDefault()
         // 刚打过字，不算“刚切过编辑菜单”，候选优先重新生效
         navAt = 0L
@@ -208,7 +147,14 @@ object EditOptions {
     fun next() = navigate(1)
     fun prev() = navigate(-1)
 
+    private fun checkIfUnknown() {
+        if (!needsEmptyCheck) return
+        needsEmptyCheck = false
+        apply(EditActions.editorEmpty(), "操作编辑菜单")
+    }
+
     private fun navigate(direction: Int): Boolean {
+        checkIfUnknown()
         val list = ids
         if (list.isEmpty()) return false
         Sound.play("double")
@@ -220,6 +166,7 @@ object EditOptions {
     }
 
     fun run(): Boolean {
+        checkIfUnknown()
         val action = currentAction ?: return false
         navAt = SystemClock.uptimeMillis()
         L.i("执行编辑菜单：${ConfigSpec.dynamicName(action) ?: ConfigSpec.actionName(action)}")
