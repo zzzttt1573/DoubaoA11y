@@ -148,6 +148,7 @@ object ConfigSpec {
             "提示：把整段提示中的标点转成中文名称，例如逗号、省略号；读屏自身的标点设置不受影响"),
         Item("ttsA11yStream", "语音库和音效使用无障碍音量通道", false, Group.VOICE, "提示：打开后语音走无障碍音量，关闭走媒体音量"),
         // 全屏手势（这些只影响全屏输入，半屏输入、标准输入一条都不读）
+        Item("upperGestureOn", "上半屏手势", true, Group.GESTURE),
         Item("fsHaptic", "执行手势时反馈", true, Group.FIXED,
             "提示：每做一个手势震一下，动作做不了时震两下并说明原因"),
         Item("fsDrag", "启用拖动手势", false, Group.GESTURE,
@@ -232,8 +233,8 @@ object ConfigSpec {
     }
 
     fun upperModeLabel(mode: Int): String = when (mode) {
-        UPPER_CANDIDATES -> "仅在有候选字时"
-        UPPER_ON -> "开启"
+        UPPER_CANDIDATES -> "仅在有候选时"
+        UPPER_ON -> "始终"
         else -> "关闭"
     }
 
@@ -258,6 +259,22 @@ object ConfigSpec {
     const val G_DRAG2_DOWN = 18
     const val G_DOUBLE_SINGLE_TAP = 19
 
+    // 单指往返手势（4 个）
+    const val G_LEFT_RIGHT = 20
+    const val G_RIGHT_LEFT = 21
+    const val G_UP_DOWN = 22
+    const val G_DOWN_UP = 23
+
+    // 单指直角拐角手势（8 个）
+    const val G_UP_LEFT = 24
+    const val G_UP_RIGHT = 25
+    const val G_DOWN_LEFT = 26
+    const val G_DOWN_RIGHT = 27
+    const val G_LEFT_UP = 28
+    const val G_LEFT_DOWN = 29
+    const val G_RIGHT_UP = 30
+    const val G_RIGHT_DOWN = 31
+
     /** 手势槽的顺序（设置页按这个顺序列） */
     val GESTURE_SLOTS: List<Pair<Int, String>> = listOf(
         G_SINGLE_TAP to "单指单击",
@@ -266,6 +283,18 @@ object ConfigSpec {
         G_SINGLE_RIGHT to "单指右滑",
         G_SINGLE_UP to "单指上滑",
         G_SINGLE_DOWN to "单指下滑",
+        G_LEFT_RIGHT to "左滑再右滑",
+        G_RIGHT_LEFT to "右滑再左滑",
+        G_UP_DOWN to "上滑再下滑",
+        G_DOWN_UP to "下滑再上滑",
+        G_UP_LEFT to "上滑再左滑",
+        G_UP_RIGHT to "上滑再右滑",
+        G_DOWN_LEFT to "下滑再左滑",
+        G_DOWN_RIGHT to "下滑再右滑",
+        G_LEFT_UP to "左滑再上滑",
+        G_LEFT_DOWN to "左滑再下滑",
+        G_RIGHT_UP to "右滑再上滑",
+        G_RIGHT_DOWN to "右滑再下滑",
         G_DOUBLE_SINGLE_TAP to "双指单击",
         G_DOUBLE_TAP to "双指双击",
         G_DOUBLE_LEFT to "双指左滑",
@@ -291,9 +320,6 @@ object ConfigSpec {
     /** 仅供旧配置和旧备份迁移忽略使用 */
     internal val retiredGestureKeys: Set<String> = setOf(
         "gestureSensitivity",
-        "fsLeftRight", "fsRightLeft", "fsUpDown", "fsDownUp",
-        "fsUpLeft", "fsUpRight", "fsDownLeft", "fsDownRight",
-        "fsLeftUp", "fsLeftDown", "fsRightUp", "fsRightDown",
     )
 
     private val gestureKeys = listOf(
@@ -302,6 +328,9 @@ object ConfigSpec {
         "fsDragLeft", "fsDragRight", "fsDragUp", "fsDragDown",
         "fsDrag2Left", "fsDrag2Right", "fsDrag2Up", "fsDrag2Down",
         "fsDoubleSingleTap",
+        "fsLeftRight", "fsRightLeft", "fsUpDown", "fsDownUp",
+        "fsUpLeft", "fsUpRight", "fsDownLeft", "fsDownRight",
+        "fsLeftUp", "fsLeftDown", "fsRightUp", "fsRightDown",
     )
 
     fun gestureKey(slot: Int): String = gestureKeys.getOrElse(slot) { "fsSingleTap" }
@@ -576,12 +605,26 @@ object ConfigSpec {
             editor.remove("msShuangpin").remove("sogouShuangpin")
         }
         val oldFullscreen = prefs.getInt("typeMode", TYPE_LIFT) == TYPE_FULLSCREEN
-        if (!prefs.contains("upperGestureMode") && (oldFullscreen || prefs.contains("upperOperation"))) {
-            val enabled = prefs.getBoolean("upperOperation", oldFullscreen)
-            editor.putInt("upperGestureMode", if (enabled) UPPER_ON else UPPER_OFF)
-            if (prefs.getBoolean("dirty_upperOperation", false)) editor.putBoolean("dirty_upperGestureMode", true)
+        if (!prefs.contains("upperGestureOn")) {
+            when {
+                prefs.contains("upperGestureMode") -> {
+                    val m = prefs.getInt("upperGestureMode", UPPER_CANDIDATES)
+                    editor.putBoolean("upperGestureOn", m != UPPER_OFF)
+                    if (m == UPPER_OFF) editor.putInt("upperGestureMode", UPPER_CANDIDATES)
+                }
+                oldFullscreen || prefs.contains("upperOperation") -> {
+                    val enabled = prefs.getBoolean("upperOperation", oldFullscreen)
+                    editor.putBoolean("upperGestureOn", enabled)
+                    editor.putInt("upperGestureMode", if (enabled) UPPER_ON else UPPER_CANDIDATES)
+                }
+            }
+            if (prefs.getBoolean("dirty_upperOperation", false) || prefs.getBoolean("dirty_upperGestureMode", false)) {
+                editor.putBoolean("dirty_upperGestureOn", true)
+            }
+        } else if (prefs.getInt("upperGestureMode", UPPER_CANDIDATES) == UPPER_OFF) {
+            editor.putInt("upperGestureMode", UPPER_CANDIDATES)
         }
-        editor.remove("upperOperation").remove("dirty_upperOperation")
+        editor.remove("upperOperation").remove("dirty_upperOperation").remove("dirty_upperGestureMode")
         if (oldFullscreen) {
             editor.putInt("typeMode", TYPE_LIFT)
             if (!prefs.contains("screenToolbar")) editor.putBoolean("screenToolbar", true)
@@ -633,8 +676,7 @@ object ConfigSpec {
             CAND_NAV_ALL to "空格左右侧所有按键",
         ), Group.CANDIDATE),
         IntItem("vibrateStrength", "震动强度", 2, listOf(1 to "轻", 2 to "中", 3 to "强"), Group.VIBRATE),
-        IntItem("upperGestureMode", "上半屏手势", UPPER_OFF, listOf(
-            UPPER_OFF to upperModeLabel(UPPER_OFF),
+        IntItem("upperGestureMode", "上半屏模式", UPPER_CANDIDATES, listOf(
             UPPER_CANDIDATES to upperModeLabel(UPPER_CANDIDATES),
             UPPER_ON to upperModeLabel(UPPER_ON),
         ), Group.GESTURE),

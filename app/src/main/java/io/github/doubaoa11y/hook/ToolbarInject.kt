@@ -485,7 +485,7 @@ object ToolbarInject {
         val key = iv.contentDescription?.toString() ?: return
         val tool = toolMap[key] ?: return
         val dark = isDarkTheme(iv.context)
-        val active = (key == KEY_UPPER_GESTURE && Config.fullscreen)
+        val active = (key == KEY_UPPER_GESTURE && Config.upperMode == io.github.doubaoa11y.ConfigSpec.UPPER_ON)
         val fgColor = when {
             active -> if (dark) 0xFF64B5F6.toInt() else 0xFF1976D2.toInt()
             dark -> 0xFFEAEAEA.toInt()

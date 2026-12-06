@@ -140,19 +140,37 @@ class GestureLayer(ctx: Context) : View(ctx) {
     private var maxFingers = 1
     private var fired = false
 
+    private val tracker = SingleFingerGestureTracker()
+    private val turnSlop: Float get() = maxOf(22f * density, 1.35f * slop)
+    /** 拖移步长：横向按屏宽 1/16（至少 28dp），纵向按屏高 1/24（至少 36dp），避免短距离微移误触发连续拖移 */
+    private val dragWidthPx: Float get() = maxOf(28f * density, resources.displayMetrics.widthPixels / 16f)
+    private val dragHeightPx: Float get() = maxOf(36f * density, resources.displayMetrics.heightPixels / 24f)
+
     /** 拖动状态：进入后按位移 + fsDragMs 间隔平稳重复，停住绝不触发 */
     private var dragging = false
+    private var dragLockedSlot = -1
     private var gestureLocked = false
     private var dragX = 0f
     private var dragY = 0f
     private var dragAt = 0L
     private var pendingSlideSlot: Int? = null
     private var pendingSlideHow = ""
+    private var pendingCompound = false
 
     private fun stopDragTimers() {
         pendingSlideSlot = null
         pendingSlideHow = ""
+        pendingCompound = false
+        dragLockedSlot = -1
         dragAt = 0L
+    }
+
+    private fun dragThresholdCrossed(dx: Float, dy: Float): Boolean {
+        return if (kotlin.math.abs(dx) >= kotlin.math.abs(dy)) {
+            kotlin.math.abs(dx) >= dragWidthPx
+        } else {
+            kotlin.math.abs(dy) >= dragHeightPx
+        }
     }
 
     /** 等待判定的单指单击（等看有没有第二次点击） */
@@ -229,6 +247,7 @@ class GestureLayer(ctx: Context) : View(ctx) {
         fired = false
         dragging = false
         gestureLocked = false
+        tracker.reset()
         stopDragTimers()
         cancelHover()
         cancelTap()
@@ -246,6 +265,7 @@ class GestureLayer(ctx: Context) : View(ctx) {
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 stopDragTimers()
+                tracker.onDown(ev.x, ev.y, ev.eventTime, slop, turnSlop, density)
                 downX = ev.x
                 downY = ev.y
                 downAt = ev.eventTime
@@ -292,6 +312,7 @@ class GestureLayer(ctx: Context) : View(ctx) {
                 if (maxFingers >= 2 && ev.pointerCount < 2) {
                     return true
                 }
+                if (maxFingers == 1) tracker.onMove(ev)
                 val curX = if (maxFingers >= 2) midX(ev) else ev.x
                 val curY = if (maxFingers >= 2) midY(ev) else ev.y
                 if (maxFingers >= 2) {
@@ -310,16 +331,14 @@ class GestureLayer(ctx: Context) : View(ctx) {
                         val dragSlot = GestureMap.dragSlot(maxFingers, dx, dy)
                         val dragAction = GestureMap.actionOf(dragSlot)
                         val how = if (maxFingers >= 2) "双指滑动" else "单指滑动"
-                        val vertical = slideSlot == ConfigSpec.G_SINGLE_UP || slideSlot == ConfigSpec.G_SINGLE_DOWN
-                        val immediateCandidateSlide = maxFingers == 1 && Config.b("fsCandidateFirst") &&
-                            Candidates.hasCandidates() && !EditActions.isSelecting &&
-                            (vertical || Candidates.isAssociative || !Candidates.isEnglishBoard())
-                        val deferForDrag = !immediateCandidateSlide &&
-                            TwoFingerTapPolicy.shouldDeferSlideForDrag(Config.b("fsDrag"), dragAction)
-                        if (deferForDrag) {
-                            // 启用拖动且该方向绑了拖动动作：挂起普通滑动，短划抬手走滑动，持续拖移走拖动
+                        val deferForDrag = TwoFingerTapPolicy.shouldDeferSlideForDrag(Config.b("fsDrag"), dragAction)
+                        val firstDir = if (maxFingers == 1) GestureMap.slideDirection(slideSlot) else GestureMap.DIR_NONE
+                        val needCompound = maxFingers == 1 && GestureMap.hasCompoundFrom(firstDir)
+                        if (deferForDrag || needCompound) {
+                            // 启用拖动或该方向绑了往返/拐角手势：挂起普通滑动，短划抬手走滑动或复合手势，持续拖移走拖动
                             pendingSlideSlot = slideSlot
                             pendingSlideHow = how
+                            pendingCompound = needCompound
                             dragX = curX
                             dragY = curY
                             dragAt = ev.eventTime
@@ -334,18 +353,17 @@ class GestureLayer(ctx: Context) : View(ctx) {
                     return true
                 }
                 if (pendingSlideSlot != null && !dragging) {
-                    if (Config.b("fsDrag")) {
+                    if (Config.b("fsDrag") && (maxFingers >= 2 || !tracker.hasTurnEvidence)) {
                         val mx = curX - dragX
                         val my = curY - dragY
-                        val enterSlop = if (maxFingers >= 2) moveSlop else maxOf(10f * density, 0.8f * slop)
-                        if ((kotlin.math.abs(mx) > enterSlop || kotlin.math.abs(my) > enterSlop) &&
-                            ev.eventTime - dragAt >= 230L
-                        ) {
+                        if (dragThresholdCrossed(mx, my) && ev.eventTime - dragAt >= 230L) {
                             val slot = GestureMap.dragSlot(maxFingers, mx, my)
                             if (GestureMap.actionOf(slot) != ConfigSpec.ACT_NONE) {
                                 pendingSlideSlot = null
+                                pendingCompound = false
                                 fired = true
                                 dragging = true
+                                dragLockedSlot = slot
                                 dragX = curX
                                 dragY = curY
                                 dragAt = ev.eventTime
@@ -355,15 +373,14 @@ class GestureLayer(ctx: Context) : View(ctx) {
                     }
                     return true
                 }
-                // 已经进入拖动状态且手指继续移动：位移超过步长且间隔达到 fsDragMs 才触发下一步（停住绝不触发）
+                // 已经进入拖动状态且手指继续移动：位移达到拖移步长且间隔达到 fsDragMs 才触发下一步（停住绝不触发）
                 if (!dragging || !Config.b("fsDrag")) return true
-                val stepSlop = if (maxFingers >= 2) moveSlop else maxOf(10f * density, 0.8f * slop)
                 val mx = curX - dragX
                 val my = curY - dragY
-                if (kotlin.math.abs(mx) <= stepSlop && kotlin.math.abs(my) <= stepSlop) return true
+                if (!dragThresholdCrossed(mx, my)) return true
                 val gap = Config.i("fsDragMs").coerceIn(100, 2000).toLong()
                 if (ev.eventTime - dragAt < gap) return true
-                val slot = GestureMap.dragSlot(maxFingers, mx, my)
+                val slot = if (dragLockedSlot >= 0) dragLockedSlot else GestureMap.dragSlot(maxFingers, mx, my)
                 dragX = curX
                 dragY = curY
                 dragAt = ev.eventTime
@@ -408,12 +425,27 @@ class GestureLayer(ctx: Context) : View(ctx) {
                 tracking = false
                 val pending = pendingSlideSlot
                 val pendingHow = pendingSlideHow
+                val wasCompound = pendingCompound
                 val wasDragging = dragging
                 if (pending != null && !fired && !wasDragging) {
+                    val resolved = if (wasCompound && maxFingers == 1) {
+                        tracker.onMove(ev)
+                        when (val r = tracker.classifyOnUp(ev.x, ev.y, ev.eventTime)) {
+                            is SingleFingerGestureTracker.UpResult.Compound -> {
+                                val cs = GestureMap.compoundSlot(r.firstDir, r.secondDir)
+                                if (cs != null && GestureMap.actionOf(cs) != ConfigSpec.ACT_NONE) {
+                                    cs to (if (GestureMap.isOppositeDir(r.firstDir, r.secondDir)) "单指往返" else "单指拐角")
+                                } else {
+                                    pending to pendingHow
+                                }
+                            }
+                            else -> pending to pendingHow
+                        }
+                    } else pending to pendingHow
                     stopDragTimers()
                     dragging = false
                     fired = true
-                    fire(pending, pendingHow)
+                    fire(resolved.first, resolved.second)
                 } else {
                     stopDragTimers()
                     dragging = false

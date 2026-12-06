@@ -9,7 +9,7 @@ import io.github.doubaoa11y.ConfigSpec
  */
 object GesturePage {
     fun fill(a: SettingsActivity, root: LinearLayout) {
-        a.addKeysNoHint(root, "upperGestureMode")
+        a.addKeysNoHint(root, "upperGestureOn", "upperGestureMode")
 
         root.addView(a.heading("手势操作与朗读"))
         a.addKeys(root, "fsAssociateCandidate")
@@ -24,6 +24,20 @@ object GesturePage {
         a.addKeysNoHint(
             root,
             *ConfigSpec.GESTURE_SLOTS.filter { it.first in 0..ConfigSpec.G_SINGLE_DOWN }
+                .map { ConfigSpec.gestureKey(it.first) }.toTypedArray(),
+        )
+
+        root.addView(a.heading("往返"))
+        a.addKeysNoHint(
+            root,
+            *ConfigSpec.GESTURE_SLOTS.filter { it.first in ConfigSpec.G_LEFT_RIGHT..ConfigSpec.G_DOWN_UP }
+                .map { ConfigSpec.gestureKey(it.first) }.toTypedArray(),
+        )
+
+        root.addView(a.heading("拐角"))
+        a.addKeysNoHint(
+            root,
+            *ConfigSpec.GESTURE_SLOTS.filter { it.first in ConfigSpec.G_UP_LEFT..ConfigSpec.G_RIGHT_DOWN }
                 .map { ConfigSpec.gestureKey(it.first) }.toTypedArray(),
         )
 

@@ -40,11 +40,17 @@ object BackupFormat {
                 key in setOf("nativeEnter", "readerDirectControl", "fsHaptic", "fsCandidateFirst", "fsSpeakAction", "fsSpeakChar") -> require(value is Boolean)
                 key == "upperOperation" -> {
                     require(value is Boolean) { "开关格式错误：$key" }
-                    if (!raw.has("upperGestureMode")) out["upperGestureMode"] = if (value) ConfigSpec.UPPER_ON else ConfigSpec.UPPER_OFF
+                    if (!raw.has("upperGestureOn")) out["upperGestureOn"] = value
+                    if (!raw.has("upperGestureMode")) out["upperGestureMode"] = if (value) ConfigSpec.UPPER_ON else ConfigSpec.UPPER_CANDIDATES
+                }
+                key == "upperGestureMode" && (value == 0 || value == 0L) -> {
+                    if (!raw.has("upperGestureOn")) out["upperGestureOn"] = false
+                    out["upperGestureMode"] = ConfigSpec.UPPER_CANDIDATES
                 }
                 key in ConfigSpec.retiredGestureKeys -> continue
                 key == "typeMode" && value == 2 -> {
                     out[key] = ConfigSpec.TYPE_LIFT
+                    if (!raw.has("upperOperation") && !raw.has("upperGestureOn")) out["upperGestureOn"] = true
                     if (!raw.has("upperOperation") && !raw.has("upperGestureMode")) out["upperGestureMode"] = ConfigSpec.UPPER_ON
                 }
                 key == "fsDragMs" && value == 150 -> out[key] = 200

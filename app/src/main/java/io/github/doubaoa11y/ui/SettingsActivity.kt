@@ -577,7 +577,7 @@ class SettingsActivity : Activity() {
     fun restoreGestureDefaults() {
         val e = prefs.edit()
         for ((slot, _) in ConfigSpec.GESTURE_SLOTS) e.putInt(ConfigSpec.gestureKey(slot), ConfigSpec.gestureDefault(slot))
-        for (key in listOf("upperGestureMode", "fsDrag", "fsAssociateCandidate", "fsHaptic", "fsSpeakAction", "fsSpeakChar", "fsCandidateFirst")) e.remove(key)
+        for (key in listOf("upperGestureOn", "upperGestureMode", "fsDrag", "fsAssociateCandidate", "fsHaptic", "fsSpeakAction", "fsSpeakChar", "fsCandidateFirst")) e.remove(key)
         e.remove("fsDragMs").remove("sentenceSymbols").remove(ConfigSpec.EDIT_OPTIONS_KEY).apply()
         send(null); build()
     }

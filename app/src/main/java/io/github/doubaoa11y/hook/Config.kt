@@ -83,7 +83,8 @@ object Config {
         if (now - lastPull < 800) return false
         lastPull = now
         return try {
-            if (isDirty("upperGestureMode")) setUpperModeFromIme(ctx, ints["upperGestureMode"] ?: ConfigSpec.UPPER_OFF)
+            if (isDirty("upperGestureMode")) setUpperModeFromIme(ctx, ints["upperGestureMode"] ?: ConfigSpec.UPPER_CANDIDATES)
+            else if (isDirty("upperGestureOn")) setUpperOnFromIme(ctx, values["upperGestureOn"] ?: true)
             for (k in ConfigSpec.TOOLBAR_TOGGLE_KEYS) {
                 if (isDirty(k)) setFromIme(ctx, k, values[k] ?: (ConfigSpec.defaults[k] ?: false))
             }
@@ -220,8 +221,9 @@ object Config {
      * 等设置页进程下次可访问时再写回，避免被旧配置覆盖。
      */
     fun setUpperModeFromIme(ctx: Context?, mode: Int) {
-        val clamped = mode.coerceIn(ConfigSpec.UPPER_OFF, ConfigSpec.UPPER_ON)
-        ints["upperGestureMode"] = clamped
+        val m = if (mode == ConfigSpec.UPPER_ON) ConfigSpec.UPPER_ON else ConfigSpec.UPPER_CANDIDATES
+        values["upperGestureOn"] = true
+        ints["upperGestureMode"] = m
         var pushed = false
         if (ctx != null) {
             pushed = try {
@@ -229,7 +231,10 @@ object Config {
                     PUSH_URI,
                     "setUpperOperation",
                     null,
-                    android.os.Bundle().apply { putInt("upperGestureMode", clamped) },
+                    android.os.Bundle().apply {
+                        putBoolean("upperGestureOn", true)
+                        putInt("upperGestureMode", m)
+                    },
                 )
                 res?.getBoolean("saved") == true
             } catch (_: Throwable) {
@@ -237,7 +242,35 @@ object Config {
             }
         }
         try {
-            prefs?.edit()?.putInt("upperGestureMode", clamped)?.putBoolean("dirty_upperGestureMode", !pushed)?.apply()
+            prefs?.edit()
+                ?.putBoolean("upperGestureOn", true)
+                ?.putInt("upperGestureMode", m)
+                ?.putBoolean("dirty_upperGestureOn", !pushed)
+                ?.putBoolean("dirty_upperGestureMode", !pushed)
+                ?.apply()
+        } catch (t: Throwable) {
+            L.e("保存设置失败", t)
+        }
+    }
+
+    fun setUpperOnFromIme(ctx: Context?, on: Boolean) {
+        values["upperGestureOn"] = on
+        var pushed = false
+        if (ctx != null) {
+            pushed = try {
+                val res = ctx.contentResolver.call(
+                    PUSH_URI,
+                    "setUpperOperation",
+                    null,
+                    android.os.Bundle().apply { putBoolean("upperGestureOn", on) },
+                )
+                res?.getBoolean("saved") == true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+        try {
+            prefs?.edit()?.putBoolean("upperGestureOn", on)?.putBoolean("dirty_upperGestureOn", !pushed)?.apply()
         } catch (t: Throwable) {
             L.e("保存设置失败", t)
         }
@@ -322,7 +355,12 @@ object Config {
     /** 当前输入方式：半屏输入、标准输入或全屏输入 */
     val typeMode: Int get() = i("typeMode")
 
-    val upperMode: Int get() = i("upperGestureMode").coerceIn(ConfigSpec.UPPER_OFF, ConfigSpec.UPPER_ON)
+    val upperOn: Boolean get() = b("upperGestureOn")
+
+    val upperMode: Int
+        get() = if (!upperOn) ConfigSpec.UPPER_OFF
+        else if (i("upperGestureMode") == ConfigSpec.UPPER_ON) ConfigSpec.UPPER_ON
+        else ConfigSpec.UPPER_CANDIDATES
 
     val fullscreen: Boolean get() = upperMode == ConfigSpec.UPPER_ON
 

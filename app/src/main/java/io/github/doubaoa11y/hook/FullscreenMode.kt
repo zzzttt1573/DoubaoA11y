@@ -77,7 +77,7 @@ object FullscreenMode {
             }
         }
 
-    /** 候选状态变化时动态挂载/撤回上半屏手势层（仅在“仅在有候选字时”模式下生效） */
+    /** 候选状态变化时动态挂载/撤回上半屏手势层（仅在“仅在有候选时”模式下生效） */
     fun onCandidateStateChanged(why: String) {
         if (Config.upperMode != ConfigSpec.UPPER_CANDIDATES) return
         val run = {
@@ -120,15 +120,11 @@ object FullscreenMode {
      * 所以键盘收起再展开、换应用、重启输入法都按新的来。
      */
     fun toggleScreenMode(): Boolean {
-        val next = when (Config.upperMode) {
-            ConfigSpec.UPPER_OFF -> ConfigSpec.UPPER_CANDIDATES
-            ConfigSpec.UPPER_CANDIDATES -> ConfigSpec.UPPER_ON
-            else -> ConfigSpec.UPPER_OFF
-        }
+        val next = if (Config.upperMode == ConfigSpec.UPPER_ON) ConfigSpec.UPPER_CANDIDATES else ConfigSpec.UPPER_ON
         Config.setUpperModeFromIme(imeContext(), next)
         tempSuspended = false
         refresh("工具栏切换上半屏手势")
-        Speaker.speak("上半屏手势，${ConfigSpec.upperModeLabel(next)}")
+        Speaker.speak(if (next == ConfigSpec.UPPER_ON) "上半屏 始终" else "上半屏 仅候选")
         ModuleEntries.toolbar()
         ToolbarInject.refreshToolbar()
         return true

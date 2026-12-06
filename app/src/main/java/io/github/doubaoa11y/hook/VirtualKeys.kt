@@ -48,7 +48,7 @@ object VirtualKeys {
      * 全屏输入时，触摸浏览是不是已经不在中间挡着了（被模块关掉、或者本来就没开）。
      * 全屏模式下键盘区一律由模块自己摸键读键，不看这个值，只有“是不是该让路给读屏面板”才用它。
      */
-    private val fullscreenExplore: Boolean get() = keepFocus && Config.fullscreen && FullscreenMode.active && A11yState.recording
+    private val fullscreenExplore: Boolean get() = keepFocus && FullscreenMode.active && A11yState.recording
 
     /**
      * 模块要不要接管键盘。

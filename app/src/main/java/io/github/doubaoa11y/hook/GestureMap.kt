@@ -17,16 +17,71 @@ object GestureMap {
 
     fun actionName(action: Int): String = ConfigSpec.actionName(action)
 
+    const val DIR_NONE = 0
+    const val DIR_LEFT = 1
+    const val DIR_RIGHT = 2
+    const val DIR_UP = 3
+    const val DIR_DOWN = 4
+
     /** 往左上左下这些斜向按主轴算：左右差得多就是左右，上下差得多就是上下 */
     private fun dominant(dx: Float, dy: Float): Boolean = kotlin.math.abs(dx) >= kotlin.math.abs(dy)
 
+    fun directionOf(dx: Float, dy: Float, minDist: Float): Int {
+        if (kotlin.math.abs(dx) < minDist && kotlin.math.abs(dy) < minDist) return DIR_NONE
+        return if (dominant(dx, dy)) {
+            if (dx > 0) DIR_RIGHT else DIR_LEFT
+        } else {
+            if (dy > 0) DIR_DOWN else DIR_UP
+        }
+    }
+
+    fun isOppositeDir(a: Int, b: Int): Boolean =
+        (a == DIR_LEFT && b == DIR_RIGHT) || (a == DIR_RIGHT && b == DIR_LEFT) ||
+            (a == DIR_UP && b == DIR_DOWN) || (a == DIR_DOWN && b == DIR_UP)
+
+    fun slideDirection(slot: Int): Int = when (slot) {
+        ConfigSpec.G_SINGLE_LEFT -> DIR_LEFT
+        ConfigSpec.G_SINGLE_RIGHT -> DIR_RIGHT
+        ConfigSpec.G_SINGLE_UP -> DIR_UP
+        ConfigSpec.G_SINGLE_DOWN -> DIR_DOWN
+        else -> DIR_NONE
+    }
+
+    fun compoundSlot(first: Int, second: Int): Int? = when {
+        first == DIR_LEFT && second == DIR_RIGHT -> ConfigSpec.G_LEFT_RIGHT
+        first == DIR_RIGHT && second == DIR_LEFT -> ConfigSpec.G_RIGHT_LEFT
+        first == DIR_UP && second == DIR_DOWN -> ConfigSpec.G_UP_DOWN
+        first == DIR_DOWN && second == DIR_UP -> ConfigSpec.G_DOWN_UP
+        first == DIR_UP && second == DIR_LEFT -> ConfigSpec.G_UP_LEFT
+        first == DIR_UP && second == DIR_RIGHT -> ConfigSpec.G_UP_RIGHT
+        first == DIR_DOWN && second == DIR_LEFT -> ConfigSpec.G_DOWN_LEFT
+        first == DIR_DOWN && second == DIR_RIGHT -> ConfigSpec.G_DOWN_RIGHT
+        first == DIR_LEFT && second == DIR_UP -> ConfigSpec.G_LEFT_UP
+        first == DIR_LEFT && second == DIR_DOWN -> ConfigSpec.G_LEFT_DOWN
+        first == DIR_RIGHT && second == DIR_UP -> ConfigSpec.G_RIGHT_UP
+        first == DIR_RIGHT && second == DIR_DOWN -> ConfigSpec.G_RIGHT_DOWN
+        else -> null
+    }
+
+    /** 仅当该起始方向实际绑定了至少一个往返或拐角手势时返回 true，未绑定时单指滑动保持零延迟触发 */
+    fun hasCompoundFrom(first: Int): Boolean {
+        if (first == DIR_NONE) return false
+        for (second in intArrayOf(DIR_LEFT, DIR_RIGHT, DIR_UP, DIR_DOWN)) {
+            if (second == first) continue
+            val slot = compoundSlot(first, second) ?: continue
+            if (actionOf(slot) != ConfigSpec.ACT_NONE) return true
+        }
+        return false
+    }
+
     /** 单指滑动：返回槽位，位移不够返回 null */
     fun singleSlide(dx: Float, dy: Float, minDist: Float): Int? {
-        if (kotlin.math.abs(dx) < minDist && kotlin.math.abs(dy) < minDist) return null
-        return if (dominant(dx, dy)) {
-            if (dx > 0) ConfigSpec.G_SINGLE_RIGHT else ConfigSpec.G_SINGLE_LEFT
-        } else {
-            if (dy > 0) ConfigSpec.G_SINGLE_DOWN else ConfigSpec.G_SINGLE_UP
+        return when (directionOf(dx, dy, minDist)) {
+            DIR_LEFT -> ConfigSpec.G_SINGLE_LEFT
+            DIR_RIGHT -> ConfigSpec.G_SINGLE_RIGHT
+            DIR_UP -> ConfigSpec.G_SINGLE_UP
+            DIR_DOWN -> ConfigSpec.G_SINGLE_DOWN
+            else -> null
         }
     }
 

@@ -308,7 +308,8 @@ object ServiceHooks {
         if (intent.hasExtra(key)) putLong(key, intent.getLongExtra(key, -1))
         putInt("moduleVersion", ConfigSpec.MODULE_VERSION_CODE)
         putBoolean("active", VirtualKeys.enabled)
-        putInt("sync_upperGestureMode", Config.upperMode)
+        putBoolean("sync_upperGestureOn", Config.upperOn)
+        putInt("sync_upperGestureMode", Config.i("upperGestureMode").let { if (it == ConfigSpec.UPPER_ON) ConfigSpec.UPPER_ON else ConfigSpec.UPPER_CANDIDATES })
         for (key in ConfigSpec.TOOLBAR_TOGGLE_KEYS) putBoolean("sync_$key", Config.b(key))
     }
 
@@ -408,6 +409,7 @@ object ServiceHooks {
         val cmd = intent.getStringExtra(ConfigSpec.EXTRA_CMD)
         val logWasOn = Config.b("runLog")
         if (cmd == ConfigSpec.CMD_RESET) {
+            Config.clearDirty("upperGestureOn")
             Config.clearDirty("upperGestureMode")
             for (k in ConfigSpec.TOOLBAR_TOGGLE_KEYS) Config.clearDirty(k)
             Config.clearDirty("toolbarCustomOrder")
@@ -417,7 +419,14 @@ object ServiceHooks {
         if (ex != null) {
             for (item in ConfigSpec.items) {
                 if (!ex.containsKey(item.key)) continue
-                if (item.key in imeSyncKeys) {
+                if (item.key == "upperGestureOn") {
+                    if (cmd == ConfigSpec.CMD_STATUS && Config.isDirty(item.key)) {
+                        Config.setUpperOnFromIme(appContext, Config.upperOn)
+                        continue
+                    } else if (cmd != ConfigSpec.CMD_STATUS) {
+                        Config.clearDirty(item.key)
+                    }
+                } else if (item.key in imeSyncKeys) {
                     if (cmd == ConfigSpec.CMD_STATUS && Config.isDirty(item.key)) {
                         Config.setFromIme(appContext, item.key, Config.b(item.key))
                         continue
@@ -431,7 +440,7 @@ object ServiceHooks {
                 if (!ex.containsKey(item.key)) continue
                 if (item.key == "upperGestureMode") {
                     if (cmd == ConfigSpec.CMD_STATUS && Config.isDirty(item.key)) {
-                        Config.setUpperModeFromIme(appContext, Config.upperMode)
+                        Config.setUpperModeFromIme(appContext, Config.i("upperGestureMode"))
                         continue
                     } else if (cmd != ConfigSpec.CMD_STATUS) {
                         Config.clearDirty(item.key)

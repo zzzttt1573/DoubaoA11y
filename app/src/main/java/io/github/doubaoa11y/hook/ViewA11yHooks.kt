@@ -213,7 +213,11 @@ object ViewA11yHooks {
         }
         if (cd != null) {
             if (cd == ToolbarInject.KEY_UPPER_GESTURE) {
-                return "上半屏手势，" + io.github.doubaoa11y.ConfigSpec.upperModeLabel(Config.upperMode)
+                return when (Config.upperMode) {
+                    io.github.doubaoa11y.ConfigSpec.UPPER_ON -> "上半屏 始终"
+                    io.github.doubaoa11y.ConfigSpec.UPPER_CANDIDATES -> "上半屏 仅候选"
+                    else -> "上半屏 关闭"
+                }
             }
             Names.toolbarKeys[cd]?.let { return it }
             if (cd.startsWith("temporary_toolbar_button")) return "恢复原文"
