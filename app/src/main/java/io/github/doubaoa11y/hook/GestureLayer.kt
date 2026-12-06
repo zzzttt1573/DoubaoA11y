@@ -82,22 +82,23 @@ class GestureLayer(ctx: Context) : View(ctx) {
      * 这样即使触摸浏览停不下来，全屏手势区在 TalkBack、解说、天坦这些读屏下也都能用。
      */
     override fun performAccessibilityAction(action: Int, args: android.os.Bundle?): Boolean {
+        val cand = isCandidateGestureActive()
         when (action) {
             AccessibilityNodeInfo.ACTION_CLICK -> {
                 cancelTap()
-                fire(ConfigSpec.G_SINGLE_DOUBLE_TAP, "读屏双击")
+                fire(if (cand) ConfigSpec.G_CAND_DOUBLE_TAP else ConfigSpec.G_SINGLE_DOUBLE_TAP, "读屏双击", double = true)
                 return true
             }
             AccessibilityNodeInfo.ACTION_LONG_CLICK -> {
-                fire(ConfigSpec.G_SINGLE_TAP, "读屏长按")
+                fire(if (cand) ConfigSpec.G_CAND_TAP else ConfigSpec.G_SINGLE_TAP, "读屏长按")
                 return true
             }
             AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> {
-                fire(ConfigSpec.G_SINGLE_DOWN, "读屏下滑")
+                fire(if (cand) ConfigSpec.G_CAND_DOWN else ConfigSpec.G_SINGLE_DOWN, "读屏下滑")
                 return true
             }
             AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> {
-                fire(ConfigSpec.G_SINGLE_UP, "读屏上滑")
+                fire(if (cand) ConfigSpec.G_CAND_UP else ConfigSpec.G_SINGLE_UP, "读屏上滑")
                 return true
             }
         }
@@ -150,6 +151,7 @@ class GestureLayer(ctx: Context) : View(ctx) {
     private var dragging = false
     private var dragLockedSlot = -1
     private var gestureLocked = false
+    private var candGestureMode = false
     private var dragX = 0f
     private var dragY = 0f
     private var dragAt = 0L
@@ -193,6 +195,14 @@ class GestureLayer(ctx: Context) : View(ctx) {
         if (tapPending && !tapFired) {
             tapPending = false
             fire(ConfigSpec.G_SINGLE_TAP, "单指单击")
+        }
+    }
+
+    /** 候选模式下等双击窗口过完后执行的单指单击 */
+    private val candSingleRunner = Runnable {
+        if (tapPending && !tapFired) {
+            tapPending = false
+            fire(ConfigSpec.G_CAND_TAP, "候选单指单击")
         }
     }
 
@@ -247,6 +257,7 @@ class GestureLayer(ctx: Context) : View(ctx) {
         fired = false
         dragging = false
         gestureLocked = false
+        candGestureMode = false
         tracker.reset()
         stopDragTimers()
         cancelHover()
@@ -265,7 +276,12 @@ class GestureLayer(ctx: Context) : View(ctx) {
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 stopDragTimers()
-                tracker.onDown(ev.x, ev.y, ev.eventTime, slop, turnSlop, density)
+                candGestureMode = isCandidateGestureActive()
+                if (!candGestureMode) {
+                    tracker.onDown(ev.x, ev.y, ev.eventTime, slop, turnSlop, density)
+                } else {
+                    tracker.reset()
+                }
                 downX = ev.x
                 downY = ev.y
                 downAt = ev.eventTime
@@ -282,6 +298,16 @@ class GestureLayer(ctx: Context) : View(ctx) {
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 if (!tracking) return false
+                if (candGestureMode) {
+                    // 候选模式下仅允许触发候选手势，忽略双指输入
+                    cancelTap()
+                    cancelTwoTap()
+                    stopDragTimers()
+                    dragging = false
+                    fired = true
+                    gestureLocked = true
+                    return true
+                }
                 val prevMax = maxFingers
                 fingers = ev.pointerCount
                 if (fingers > maxFingers) maxFingers = fingers
@@ -309,6 +335,81 @@ class GestureLayer(ctx: Context) : View(ctx) {
             MotionEvent.ACTION_MOVE -> {
                 if (!tracking) return false
                 if (gestureLocked) return true
+                if (candGestureMode) {
+                    val curX = ev.x
+                    val curY = ev.y
+                    val dx = curX - downX
+                    val dy = curY - downY
+                    if (!fired && !dragging && pendingSlideSlot == null) {
+                        val slideSlot = GestureMap.candSlide(dx, dy, slop)
+                        if (slideSlot != null) {
+                            cancelTap()
+                            cancelTwoTap()
+                            val slideAction = GestureMap.actionOf(slideSlot)
+                            val dragSlot = GestureMap.candDragSlot(dx, dy)
+                            val dragAction = GestureMap.actionOf(dragSlot)
+                            val dragOn = Config.b("fsDrag") && dragAction != ConfigSpec.ACT_NONE
+                            if (slideAction != ConfigSpec.ACT_NONE && (!dragOn || dragAction == slideAction)) {
+                                // 零延迟：未绑拖动或拖动与滑动同动作时，越阈立即触发；同动作还直接衔接连续拖移
+                                fired = true
+                                fire(slideSlot, "候选单指滑动")
+                                if (dragOn && dragAction == slideAction) {
+                                    dragging = true
+                                    dragLockedSlot = dragSlot
+                                    dragX = curX
+                                    dragY = curY
+                                    dragAt = ev.eventTime
+                                }
+                            } else if (dragOn) {
+                                // 拖动绑了不同动作：挂起滑动，短划抬手走滑动、长拖走拖动
+                                pendingSlideSlot = slideSlot
+                                pendingSlideHow = "候选单指滑动"
+                                pendingCompound = false
+                                dragX = curX
+                                dragY = curY
+                                dragAt = ev.eventTime
+                            } else {
+                                fired = true
+                            }
+                        }
+                        return true
+                    }
+                    if (pendingSlideSlot != null && !dragging) {
+                        if (Config.b("fsDrag")) {
+                            val mx = curX - dragX
+                            val my = curY - dragY
+                            if (dragThresholdCrossed(mx, my) && ev.eventTime - dragAt >= 230L) {
+                                val slot = GestureMap.candDragSlot(mx, my)
+                                if (GestureMap.actionOf(slot) != ConfigSpec.ACT_NONE) {
+                                    pendingSlideSlot = null
+                                    pendingCompound = false
+                                    fired = true
+                                    dragging = true
+                                    dragLockedSlot = slot
+                                    dragX = curX
+                                    dragY = curY
+                                    dragAt = ev.eventTime
+                                    fire(slot, "候选单指拖动")
+                                }
+                            }
+                        }
+                        return true
+                    }
+                    if (!dragging || !Config.b("fsDrag")) return true
+                    val mx = curX - dragX
+                    val my = curY - dragY
+                    if (!dragThresholdCrossed(mx, my)) return true
+                    val gap = Config.i("fsDragMs").coerceIn(100, 2000).toLong()
+                    if (ev.eventTime - dragAt < gap) return true
+                    val slot = if (dragLockedSlot >= 0) dragLockedSlot else GestureMap.candDragSlot(mx, my)
+                    dragX = curX
+                    dragY = curY
+                    dragAt = ev.eventTime
+                    if (GestureMap.actionOf(slot) != ConfigSpec.ACT_NONE) {
+                        fire(slot, "候选单指拖动")
+                    }
+                    return true
+                }
                 if (maxFingers >= 2 && ev.pointerCount < 2) {
                     return true
                 }
@@ -423,12 +524,14 @@ class GestureLayer(ctx: Context) : View(ctx) {
             MotionEvent.ACTION_UP -> {
                 if (!tracking) return false
                 tracking = false
+                val wasCand = candGestureMode
+                candGestureMode = false
                 val pending = pendingSlideSlot
                 val pendingHow = pendingSlideHow
                 val wasCompound = pendingCompound
                 val wasDragging = dragging
                 if (pending != null && !fired && !wasDragging) {
-                    val resolved = if (wasCompound && maxFingers == 1) {
+                    val resolved = if (!wasCand && wasCompound && maxFingers == 1) {
                         tracker.onMove(ev)
                         when (val r = tracker.classifyOnUp(ev.x, ev.y, ev.eventTime)) {
                             is SingleFingerGestureTracker.UpResult.Compound -> {
@@ -445,12 +548,29 @@ class GestureLayer(ctx: Context) : View(ctx) {
                     stopDragTimers()
                     dragging = false
                     fired = true
-                    fire(resolved.first, resolved.second)
+                    if (!wasCand || GestureMap.actionOf(resolved.first) != ConfigSpec.ACT_NONE) {
+                        fire(resolved.first, resolved.second)
+                    }
                 } else {
                     stopDragTimers()
                     dragging = false
                     if (!fired && !wasDragging) {
-                        if (maxFingers >= 2) {
+                        if (wasCand) {
+                            cancelTwoTap()
+                            val dx = ev.x - downX
+                            val dy = ev.y - downY
+                            val quick = ev.eventTime - downAt <= tapMaxMs
+                            val still = kotlin.math.abs(dx) <= tapSlop && kotlin.math.abs(dy) <= tapSlop
+                            if (quick && still) {
+                                onCandSingleTap(ev.x, ev.y, ev.eventTime)
+                            } else if (!still) {
+                                val fastSlide = GestureMap.candSlide(dx, dy, slop)
+                                if (fastSlide != null && GestureMap.actionOf(fastSlide) != ConfigSpec.ACT_NONE) {
+                                    cancelTap()
+                                    fire(fastSlide, "候选单指滑动")
+                                }
+                            }
+                        } else if (maxFingers >= 2) {
                             cancelTap()
                             val quick = ev.eventTime - twoDownAt <= tapMaxMs
                             if (quick) {
@@ -485,6 +605,7 @@ class GestureLayer(ctx: Context) : View(ctx) {
                 fired = false
                 dragging = false
                 gestureLocked = false
+                candGestureMode = false
                 stopDragTimers()
                 cancelTwoTap()
             }
@@ -534,10 +655,42 @@ class GestureLayer(ctx: Context) : View(ctx) {
 
     private fun hasDoubleTapAction(): Boolean {
         if (ClipboardNav.hasPending()) return true
-        if (Config.b("fsCandidateFirst") && (Candidates.singleMode || !EditOptions.isFresh()) &&
-            Candidates.hasCandidates() && !EditActions.isSelecting
-        ) return true
         return GestureMap.actionOf(ConfigSpec.G_SINGLE_DOUBLE_TAP) != ConfigSpec.ACT_NONE
+    }
+
+    /** 候选模式单击/双击：无双击绑定时单击零延迟，无单击绑定时静默等待双击不误报 */
+    private fun onCandSingleTap(x: Float, y: Float, at: Long) {
+        val hasSingle = GestureMap.actionOf(ConfigSpec.G_CAND_TAP) != ConfigSpec.ACT_NONE
+        val hasDouble = GestureMap.actionOf(ConfigSpec.G_CAND_DOUBLE_TAP) != ConfigSpec.ACT_NONE
+        if (hasDouble && tapPending && at - lastTapAt <= doubleGapMs &&
+            kotlin.math.abs(x - lastTapX) <= slop * 3 && kotlin.math.abs(y - lastTapY) <= slop * 3
+        ) {
+            val already = tapFired
+            cancelTap()
+            lastTapAt = 0L
+            if (already) Speaker.stop()
+            fire(ConfigSpec.G_CAND_DOUBLE_TAP, "候选单指双击", double = true)
+            return
+        }
+        if (!hasDouble) {
+            cancelTap()
+            lastTapAt = 0L
+            if (hasSingle) fire(ConfigSpec.G_CAND_TAP, "候选单指单击")
+            return
+        }
+        tapPending = true
+        tapFired = false
+        lastTapAt = at
+        lastTapX = x
+        lastTapY = y
+        main.removeCallbacks(tapRunner)
+        main.removeCallbacks(singleRunner)
+        main.removeCallbacks(candSingleRunner)
+        if (!hasSingle) {
+            main.postDelayed(tapRunner, doubleGapMs)
+        } else {
+            main.postDelayed(candSingleRunner, doubleGapMs)
+        }
     }
 
     private fun onSingleTap(x: Float, y: Float, at: Long) {
@@ -568,6 +721,7 @@ class GestureLayer(ctx: Context) : View(ctx) {
         lastTapY = y
         main.removeCallbacks(tapRunner)
         main.removeCallbacks(singleRunner)
+        main.removeCallbacks(candSingleRunner)
         if (tapDelayNeeded()) {
             // 这一单击可能是“删字、粘贴、发送”这类做了就退不回来的事，或者可能是双击的前半：
             // 等一个双击窗口，确认不是双击再执行
@@ -588,9 +742,6 @@ class GestureLayer(ctx: Context) : View(ctx) {
      */
     private fun tapDelayNeeded(): Boolean {
         if (ClipboardNav.hasPending()) return true
-        if (Config.b("fsCandidateFirst") && (Candidates.singleMode || !EditOptions.isFresh()) &&
-            Candidates.hasCandidates() && !EditActions.isSelecting
-        ) return true
         // 双击槽位绑着动作：这一下可能是双击的前半，不能马上把单击的事做掉，
         // 否则双击会“单击动作 + 双击动作”各来一遍（用户反馈的误触发）。
         // 槽位留空就等于没有歧义，单击可以零延迟。
@@ -603,6 +754,7 @@ class GestureLayer(ctx: Context) : View(ctx) {
         tapFired = false
         main.removeCallbacks(tapRunner)
         main.removeCallbacks(singleRunner)
+        main.removeCallbacks(candSingleRunner)
     }
 
     // ---------------- 悬停（触摸浏览还开着） ----------------
@@ -663,7 +815,10 @@ class GestureLayer(ctx: Context) : View(ctx) {
                 hoverInside = false
                 hoverFired = false
                 hoverMoved = false
-                if (!wasFired && !moved && insideAtExit && at - hoverAt <= 500L) onSingleTap(hoverX, hoverY, at)
+                if (!wasFired && !moved && insideAtExit && at - hoverAt <= 500L) {
+                    if (isCandidateGestureActive()) onCandSingleTap(hoverX, hoverY, at)
+                    else onSingleTap(hoverX, hoverY, at)
+                }
             }
             else -> return false
         }
@@ -693,6 +848,15 @@ class GestureLayer(ctx: Context) : View(ctx) {
         var lastAt = 0L
             private set
 
+        /** 当前是否应进入候选专用手势模式（有候选、非选择态、非英文键盘非联想态） */
+        fun isCandidateGestureActive(): Boolean {
+            if (!Config.b("fsCandidateFirst")) return false
+            if (!Candidates.hasCandidates()) return false
+            if (!Candidates.isAssociative && Candidates.isEnglishBoard()) return false
+            if (EditActions.stillSelectingNow()) return false
+            return true
+        }
+
         /**
          * 执行一个手势槽位。上半屏由手势层调用，键盘区的双指手势（全屏触摸层）也调这里，
          * 两条路执行的动作、播报、震动完全一致。
@@ -708,7 +872,7 @@ class GestureLayer(ctx: Context) : View(ctx) {
             // - 其他任意手势 → 自动退出待粘贴状态，走正常手势流程。
             if (ClipboardNav.hasPending()) {
                 val slotAction = GestureMap.actionOf(slot)
-                if (slot == ConfigSpec.G_SINGLE_DOUBLE_TAP) {
+                if (slot == ConfigSpec.G_SINGLE_DOUBLE_TAP || slot == ConfigSpec.G_CAND_DOUBLE_TAP) {
                     if (Config.b("fsHaptic")) Haptic.tick()
                     val ok = ClipboardNav.pastePending()
                     if (ok) Sound.play("double") else Sound.play("boundary")
@@ -719,58 +883,15 @@ class GestureLayer(ctx: Context) : View(ctx) {
                     ClipboardNav.clearPending()
                 }
             }
-            // 候选优先：候选栏有候选的时候，左右滑切候选、上滑清空、中文下滑切换单字、双击上屏。
-            //
-            // 前提是这批候选**是打字带出来的**（Candidates.fromTyping）：移动光标（上一句、下一句、
-            // 移动一个字）之后豆包也会弹联想候选，那时候左右滑必须还是移动光标，
-            // 不然编辑已有文字时每一步都被候选栏吃掉。
-            //
-            // 另外两个条件放宽过（用户反馈“候选手势没了”）：
-            // - 选择态用 stillSelectingNow() 自检，标志位有残留就直接清掉，不再因为卡住把候选整段跳过；
-            // - 左右/上下滑不看 EditOptions.isFresh()，只有单击/双击才看（切完编辑菜单马上点，执行的是那个选项）。
-            // 仅对适用候选优先的 6 个单指槽位检查候选与选择态，避免拖动/双指/折线在热路径触发全文 snapshot()
-            val candidateSlot = slot == ConfigSpec.G_SINGLE_LEFT || slot == ConfigSpec.G_SINGLE_RIGHT ||
-                slot == ConfigSpec.G_SINGLE_UP || slot == ConfigSpec.G_SINGLE_DOWN ||
-                slot == ConfigSpec.G_SINGLE_TAP || slot == ConfigSpec.G_SINGLE_DOUBLE_TAP
-            if (candidateSlot && Config.b("fsCandidateFirst") &&
-                Candidates.hasCandidates() && !EditActions.stillSelectingNow()
-            ) {
-                val tapSlot = slot == ConfigSpec.G_SINGLE_TAP || slot == ConfigSpec.G_SINGLE_DOUBLE_TAP
-                val upDown = slot == ConfigSpec.G_SINGLE_UP || slot == ConfigSpec.G_SINGLE_DOWN
-                val skipForEditOption = tapSlot && !Candidates.singleMode && EditOptions.isFresh()
-                if (!skipForEditOption) {
-                    if (upDown || slot == ConfigSpec.G_SINGLE_DOUBLE_TAP || (tapSlot && Candidates.isEnglishBoard())) {
-                        if (Config.b("fsHaptic")) Haptic.tick()
-                        when {
-                            slot == ConfigSpec.G_SINGLE_UP -> KeyboardOps.clearCandidate()
-                            slot == ConfigSpec.G_SINGLE_DOWN && !Candidates.isEnglishBoard() -> Candidates.toggleSingles()
-                            else -> GestureMap.commitCandidate()
-                        }
-                        lastAt = SystemClock.uptimeMillis()
-                        return
-                    }
-                    val done = when (slot) {
-                        // 英文键盘下非联想态不用于切换候选，直接放行给常规手势（默认移动光标）
-                        ConfigSpec.G_SINGLE_LEFT -> if (!Candidates.isAssociative && Candidates.isEnglishBoard()) false else Candidates.prev()
-                        ConfigSpec.G_SINGLE_RIGHT -> if (!Candidates.isAssociative && Candidates.isEnglishBoard()) false else Candidates.next()
-                        else -> false
-                    }
-                    if (done) {
-                        if (Config.b("fsHaptic")) Haptic.tick()
-                        // 候选手势归“手势”：做成了放手势音，到头/清空不了放“做不了”的音
-                        Sound.play("gesture")
-                        lastAt = SystemClock.uptimeMillis()
-                        return
-                    }
-                }
-            }
             val action = GestureMap.actionOf(slot)
-            if (Config.b("fsHaptic")) Haptic.tick()
             if (action == ConfigSpec.ACT_NONE) {
+                if (slot in ConfigSpec.CANDIDATE_SLOTS) return
+                if (Config.b("fsHaptic")) Haptic.tick()
                 Sound.play("boundary")
                 Speaker.speak("${GestureMap.slotName(slot)}没有设置动作")
                 return
             }
+            if (Config.b("fsHaptic")) Haptic.tick()
             L.i("全屏手势（$how）：${GestureMap.slotName(slot)} → ${GestureMap.actionName(action)}")
             // 关掉“执行手势后朗读结果”：动作自己的播报（“已删除”“行尾”）临时吞掉，
             // 但做不成时下面会取消静音，照样把原因读出来。
@@ -787,7 +908,10 @@ class GestureLayer(ctx: Context) : View(ctx) {
                 effectiveAction == ConfigSpec.ACT_HINT ||
                 effectiveAction == ConfigSpec.ACT_PREV_CLIPBOARD ||
                 effectiveAction == ConfigSpec.ACT_NEXT_CLIPBOARD
-            if (effectiveAction == ConfigSpec.ACT_COMMIT || effectiveAction == ConfigSpec.ACT_CLEAR_CANDIDATE) {
+            if (effectiveAction == ConfigSpec.ACT_COMMIT ||
+                effectiveAction == ConfigSpec.ACT_CLEAR_CANDIDATE ||
+                effectiveAction == ConfigSpec.ACT_TOGGLE_SINGLE_CANDIDATE
+            ) {
                 GestureMap.run(action)
                 lastAt = SystemClock.uptimeMillis()
                 return

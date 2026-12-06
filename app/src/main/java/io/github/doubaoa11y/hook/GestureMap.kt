@@ -95,6 +95,28 @@ object GestureMap {
         }
     }
 
+    /** 候选模式单指滑动：返回候选槽位，位移不够返回 null */
+    fun candSlide(dx: Float, dy: Float, minDist: Float): Int? {
+        return when (directionOf(dx, dy, minDist)) {
+            DIR_LEFT -> ConfigSpec.G_CAND_LEFT
+            DIR_RIGHT -> ConfigSpec.G_CAND_RIGHT
+            DIR_UP -> ConfigSpec.G_CAND_UP
+            DIR_DOWN -> ConfigSpec.G_CAND_DOWN
+            else -> null
+        }
+    }
+
+    /** 候选模式单指拖动槽位 */
+    fun candDragSlot(dx: Float, dy: Float): Int {
+        val right = dx > 0
+        val down = dy > 0
+        return when {
+            dominant(dx, dy) -> if (right) ConfigSpec.G_CAND_DRAG_RIGHT else ConfigSpec.G_CAND_DRAG_LEFT
+            down -> ConfigSpec.G_CAND_DRAG_DOWN
+            else -> ConfigSpec.G_CAND_DRAG_UP
+        }
+    }
+
     /** 拖动槽位 */
     fun dragSlot(fingers: Int, dx: Float, dy: Float): Int {
         val right = dx > 0
@@ -129,11 +151,13 @@ object GestureMap {
         if (action == ConfigSpec.ACT_DEFAULT) return EditActions.toggleEnd()
         // “暂时关闭全屏模式”：不收起键盘，切回半屏，下次展开自动恢复全屏
         if (action == ConfigSpec.ACT_TOGGLE_FULLSCREEN) return FullscreenMode.suspendTemporarily()
-        // “上一个/下一个字符或候选词”：有候选就切候选，没候选才移光标。
-        // 选择模式下不能切候选，要留给左右扩选；英文键盘下也不切候选，直接移动光标
-        if (!EditActions.isSelecting && (Candidates.isAssociative || !Candidates.isEnglishBoard())) {
-            if (action == ConfigSpec.ACT_PREV_CHAR && Candidates.prev()) return true
-            if (action == ConfigSpec.ACT_NEXT_CHAR && Candidates.next()) return true
+        // 候选模式专用动作
+        if (action == ConfigSpec.ACT_PREV_CANDIDATE) return Candidates.prev()
+        if (action == ConfigSpec.ACT_NEXT_CANDIDATE) return Candidates.next()
+        if (action == ConfigSpec.ACT_TOGGLE_SINGLE_CANDIDATE) {
+            if (!Candidates.hasCandidates() || Candidates.isEnglishBoard()) return false
+            Candidates.toggleSingles()
+            return true
         }
         if (EditActions.handles(action)) {
             val ok = EditActions.run(action)
@@ -178,8 +202,11 @@ object GestureMap {
 
     /** 这个动作做不了时的提示语 */
     fun failHint(action: Int): String = when (action) {
-        ConfigSpec.ACT_COMMIT -> "现在没有候选"
-        ConfigSpec.ACT_CLEAR_CANDIDATE -> "现在没有候选"
+        ConfigSpec.ACT_COMMIT,
+        ConfigSpec.ACT_CLEAR_CANDIDATE,
+        ConfigSpec.ACT_PREV_CANDIDATE,
+        ConfigSpec.ACT_NEXT_CANDIDATE,
+        ConfigSpec.ACT_TOGGLE_SINGLE_CANDIDATE -> "现在没有候选"
         ConfigSpec.ACT_PREV_CHAR, ConfigSpec.ACT_NEXT_CHAR,
         ConfigSpec.ACT_PREV_LINE, ConfigSpec.ACT_NEXT_LINE,
         ConfigSpec.ACT_PREV_PARA, ConfigSpec.ACT_NEXT_PARA,

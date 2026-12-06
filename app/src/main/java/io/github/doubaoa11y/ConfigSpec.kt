@@ -275,6 +275,21 @@ object ConfigSpec {
     const val G_RIGHT_UP = 30
     const val G_RIGHT_DOWN = 31
 
+    // 候选模式专用单指手势（6 个点击/滑动 + 4 个单指拖动）
+    const val G_CAND_TAP = 32
+    const val G_CAND_DOUBLE_TAP = 33
+    const val G_CAND_LEFT = 34
+    const val G_CAND_RIGHT = 35
+    const val G_CAND_UP = 36
+    const val G_CAND_DOWN = 37
+    const val G_CAND_DRAG_LEFT = 38
+    const val G_CAND_DRAG_RIGHT = 39
+    const val G_CAND_DRAG_UP = 40
+    const val G_CAND_DRAG_DOWN = 41
+
+    /** 候选模式专用槽位集合 */
+    val CANDIDATE_SLOTS: Set<Int> = (G_CAND_TAP..G_CAND_DRAG_DOWN).toSet()
+
     /** 手势槽的顺序（设置页按这个顺序列） */
     val GESTURE_SLOTS: List<Pair<Int, String>> = listOf(
         G_SINGLE_TAP to "单指单击",
@@ -309,12 +324,23 @@ object ConfigSpec {
         G_DRAG2_RIGHT to "双指向右拖动",
         G_DRAG2_UP to "双指向上拖动",
         G_DRAG2_DOWN to "双指向下拖动",
+        G_CAND_TAP to "单指单击",
+        G_CAND_DOUBLE_TAP to "单指双击",
+        G_CAND_LEFT to "单指左滑",
+        G_CAND_RIGHT to "单指右滑",
+        G_CAND_UP to "单指上滑",
+        G_CAND_DOWN to "单指下滑",
+        G_CAND_DRAG_LEFT to "单指向左拖动",
+        G_CAND_DRAG_RIGHT to "单指向右拖动",
+        G_CAND_DRAG_UP to "单指向上拖动",
+        G_CAND_DRAG_DOWN to "单指向下拖动",
     )
 
     /** 只有“启用拖动手势”打开时才生效的槽位 */
     val DRAG_SLOTS: Set<Int> = setOf(
         G_DRAG_LEFT, G_DRAG_RIGHT, G_DRAG_UP, G_DRAG_DOWN,
         G_DRAG2_LEFT, G_DRAG2_RIGHT, G_DRAG2_UP, G_DRAG2_DOWN,
+        G_CAND_DRAG_LEFT, G_CAND_DRAG_RIGHT, G_CAND_DRAG_UP, G_CAND_DRAG_DOWN,
     )
 
     /** 仅供旧配置和旧备份迁移忽略使用 */
@@ -331,6 +357,8 @@ object ConfigSpec {
         "fsLeftRight", "fsRightLeft", "fsUpDown", "fsDownUp",
         "fsUpLeft", "fsUpRight", "fsDownLeft", "fsDownRight",
         "fsLeftUp", "fsLeftDown", "fsRightUp", "fsRightDown",
+        "fsCandTap", "fsCandDouble", "fsCandLeft", "fsCandRight", "fsCandUp", "fsCandDown",
+        "fsCandDragLeft", "fsCandDragRight", "fsCandDragUp", "fsCandDragDown",
     )
 
     fun gestureKey(slot: Int): String = gestureKeys.getOrElse(slot) { "fsSingleTap" }
@@ -401,6 +429,10 @@ object ConfigSpec {
     // 按句分隔符号删除上一句/下一句
     const val ACT_DELETE_PREV_SENTENCE = 54
     const val ACT_DELETE_NEXT_SENTENCE = 55
+    // 候选模式专用动作
+    const val ACT_PREV_CANDIDATE = 56
+    const val ACT_NEXT_CANDIDATE = 57
+    const val ACT_TOGGLE_SINGLE_CANDIDATE = 58
 
     /**
      * 动作表：id 到名字。设置页和豆包进程都用这一份。
@@ -412,8 +444,8 @@ object ConfigSpec {
      */
     val ACTIONS: List<Pair<Int, String>> = listOf(
         ACT_NONE to "未指定",
-        ACT_PREV_CHAR to "上一个字符或候选词",
-        ACT_NEXT_CHAR to "下一个字符或候选词",
+        ACT_PREV_CHAR to "上一个字符",
+        ACT_NEXT_CHAR to "下一个字符",
         ACT_PREV_LINE to "上一行",
         ACT_NEXT_LINE to "下一行",
         ACT_PREV_SENTENCE to "上一句",
@@ -441,7 +473,7 @@ object ConfigSpec {
         ACT_SEND_AND_HIDE to "发送并收起键盘",
         ACT_HIDE to "收起键盘",
         ACT_TOGGLE_FULLSCREEN to "临时关闭上半屏手势",
-        ACT_SWITCH_SCREEN to "关闭上半屏手势",
+        ACT_SWITCH_SCREEN to "切换上半屏模式",
         ACT_READ_EDITOR to "朗读编辑框文字",
         ACT_READ_LINE to "朗读当前行",
         ACT_READ_SELECTION to "朗读选中文字",
@@ -450,11 +482,25 @@ object ConfigSpec {
         ACT_SMART_ORGANIZE to "智能整理",
         ACT_PREV_OPTION to "上一个编辑菜单",
         ACT_NEXT_OPTION to "下一个编辑菜单",
-        ACT_RUN_OPTION to "执行当前编辑菜单",
+        ACT_RUN_OPTION to "执行编辑菜单",
         ACT_DEFAULT to "跳到开头结尾",
     )
 
-    fun actionName(id: Int): String = ACTIONS.firstOrNull { it.first == id }?.second ?: "未指定"
+    val CANDIDATE_ONLY_ACTIONS: List<Pair<Int, String>> = listOf(
+        ACT_PREV_CANDIDATE to "上一个候选词",
+        ACT_NEXT_CANDIDATE to "下一个候选词",
+        ACT_COMMIT to "上屏候选词",
+        ACT_CLEAR_CANDIDATE to "清空候选栏",
+        ACT_TOGGLE_SINGLE_CANDIDATE to "切换单字候选",
+    )
+
+    val CANDIDATE_ACTIONS: List<Pair<Int, String>> =
+        listOf(ACT_NONE to "未指定") + CANDIDATE_ONLY_ACTIONS + ACTIONS.filter { it.first != ACT_NONE }
+
+    fun actionName(id: Int): String =
+        CANDIDATE_ONLY_ACTIONS.firstOrNull { it.first == id }?.second
+            ?: ACTIONS.firstOrNull { it.first == id }?.second
+            ?: "未指定"
 
     /**
      * 编辑菜单的出厂默认（只是初始值，用户可以在设置里自由增删排序）。
@@ -556,6 +602,16 @@ object ConfigSpec {
         G_DRAG2_RIGHT to ACT_NONE,
         G_DRAG2_UP to ACT_NONE,
         G_DRAG2_DOWN to ACT_NONE,
+        G_CAND_TAP to ACT_NONE,
+        G_CAND_DOUBLE_TAP to ACT_COMMIT,
+        G_CAND_LEFT to ACT_PREV_CANDIDATE,
+        G_CAND_RIGHT to ACT_NEXT_CANDIDATE,
+        G_CAND_UP to ACT_CLEAR_CANDIDATE,
+        G_CAND_DOWN to ACT_TOGGLE_SINGLE_CANDIDATE,
+        G_CAND_DRAG_LEFT to ACT_PREV_CANDIDATE,
+        G_CAND_DRAG_RIGHT to ACT_NEXT_CANDIDATE,
+        G_CAND_DRAG_UP to ACT_NONE,
+        G_CAND_DRAG_DOWN to ACT_NONE,
     )
 
     /** 默认映射改版号：3 = 编辑菜单收敛为“默认+全选/选择/粘贴/收起”，双击跳行首行尾，去掉上一句下一句 */
@@ -693,7 +749,8 @@ object ConfigSpec {
         IntItem("ttsPitch", "语调", 100, percentOptions, Group.VOICE),
         IntItem("ttsVolume", "音量", 100, volumeOptions, Group.VOICE),
     ) + GESTURE_SLOTS.map { (slot, name) ->
-        IntItem(gestureKey(slot), "$name", gestureDefault(slot), ACTIONS, Group.GESTURE)
+        val options = if (slot in CANDIDATE_SLOTS) CANDIDATE_ACTIONS else ACTIONS
+        IntItem(gestureKey(slot), "$name", gestureDefault(slot), options, Group.GESTURE)
     }
 
     val intDefaults: Map<String, Int> = intItems.associate { it.key to it.default }

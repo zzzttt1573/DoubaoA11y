@@ -37,6 +37,11 @@ class SettingsActivity : Activity() {
         const val SOUND = "sound"
         const val SOUND_IMPORT = "sound_import"
         const val GESTURE = "gesture"
+        const val GESTURE_SINGLE = "gesture_single"
+        const val GESTURE_DOUBLE = "gesture_double"
+        const val GESTURE_CANDIDATE = "gesture_candidate"
+        const val GESTURE_COMPOUND = "gesture_compound"
+        const val GESTURE_DRAG = "gesture_drag"
         const val EDITOPTS = "editopts"
         const val SENTENCE_SYMBOLS = "sentence_symbols"
         const val WORDS = "words"
@@ -129,6 +134,11 @@ class SettingsActivity : Activity() {
         SOUND -> "自定义音效"
         SOUND_IMPORT -> "导入音频"
         GESTURE -> "上半屏手势"
+        GESTURE_SINGLE -> "单指手势"
+        GESTURE_DOUBLE -> "双指手势"
+        GESTURE_CANDIDATE -> "候选手势"
+        GESTURE_COMPOUND -> "折线手势"
+        GESTURE_DRAG -> "拖动手势"
         EDITOPTS -> "自定义编辑菜单"
         SENTENCE_SYMBOLS -> "自定义分隔符号"
         WORDS -> "自定义解释词"
@@ -197,6 +207,11 @@ class SettingsActivity : Activity() {
             SOUND -> SoundPage.manage(this, root)
             SOUND_IMPORT -> SoundPage.fillImportList(this, root)
             GESTURE -> GesturePage.fill(this, root)
+            GESTURE_SINGLE -> GesturePage.fillSingle(this, root)
+            GESTURE_DOUBLE -> GesturePage.fillDouble(this, root)
+            GESTURE_CANDIDATE -> GesturePage.fillCandidate(this, root)
+            GESTURE_COMPOUND -> GesturePage.fillCompound(this, root)
+            GESTURE_DRAG -> GesturePage.fillDrag(this, root)
             EDITOPTS -> EditOptsPage.fill(this, root)
             SENTENCE_SYMBOLS -> GesturePage.fillSentenceSymbols(this, root)
             WORDS_IMPORT -> WordTransfer.fillImportList(this, root)
