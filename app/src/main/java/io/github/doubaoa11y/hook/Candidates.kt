@@ -226,6 +226,7 @@ object Candidates {
     private var selectionEnd = -1
     private var compositionStart = -1
     fun editorChanged(start: Int = -1, end: Int = -1) {
+        VirtualKeys.cancelDigitSpeech()
         editorSessionSeq++
         expectedCursor = -1
         selectionStart = start

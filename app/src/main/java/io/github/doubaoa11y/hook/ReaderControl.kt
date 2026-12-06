@@ -67,6 +67,7 @@ object ReaderControl {
 
     fun hidden() {
         visible = false
+        XinzhiPassThrough.close()
         rememberMode(null)
         restore()
         scheduleTick()
@@ -100,6 +101,7 @@ object ReaderControl {
         try {
             val pkg = A11yState.readerPackage
             val state = conditions(pkg)
+            context?.let { XinzhiPassThrough.sync(it, state.windowEligible, state.panelOpen) }
             val imeOnly = pkg == ReaderControlTransport.DIANMING && !FullscreenMode.active
             policy.sync(state, SystemClock::uptimeMillis, ::saveOwner) { targetPkg, on ->
                 send(targetPkg, on, imeWindowOnly = !on && imeOnly)

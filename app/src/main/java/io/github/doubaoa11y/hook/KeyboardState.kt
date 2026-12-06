@@ -64,6 +64,7 @@ object KeyboardState {
     fun onBoard(type: String?, kbd: Int?) {
         val name = nameOf(type, kbd)
         if (boardName != name || boardType != type) {
+            VirtualKeys.cancelDigitSpeech()
             Candidates.exitSingleMode()
             MicrosoftShuangpin.reset()
         }

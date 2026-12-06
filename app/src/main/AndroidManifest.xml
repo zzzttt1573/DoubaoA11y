@@ -17,6 +17,7 @@
     <!-- 需要能“看见”豆包输入法与主流读屏，才能同步设置并代理读屏穿透/控制接口 -->
     <queries>
         <package android:name="com.bytedance.android.doubaoime" />
+        <package android:name="com.aaa.xzhd.xzreader.voiceback" />
         <package android:name="com.android.tback" />
         <package android:name="com.nirenr.talkman" />
         <package android:name="com.bjbyhd.voiceback" />

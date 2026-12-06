@@ -39,6 +39,13 @@ object A11yState {
             return reader.isNotEmpty() && reader == ViewA11yHooks.service?.currentInputEditorInfo?.packageName
         }
 
+    @Volatile
+    var enabledComponents: Set<String> = emptySet()
+        private set
+
+    val xinzhiMain: Boolean get() = readerPackage == ReaderDetection.XINZHI &&
+        ReaderDetection.XINZHI_MAIN in enabledComponents
+
     /** 已启用的无障碍服务包名集合（合并 AccessibilityManager 与 Secure 设置，供热路径零 IPC 读取） */
     @Volatile
     var enabledPackages: Set<String> = emptySet()
@@ -89,6 +96,7 @@ object A11yState {
     fun refresh(why: String) {
         refreshState(why)
         FullscreenMode.refresh("无障碍状态变化")
+        if (ServiceHooks.windowShown) TouchGuard.syncPanel()
     }
 
     // 显示键盘时先同步状态，全屏由 onWindowShown 按窗口生命周期激活。
@@ -116,6 +124,7 @@ object A11yState {
                 if (slash > 0) pkgs.add(part.substring(0, slash))
             }
         }
+        enabledComponents = ReaderDetection.enabledComponents(services, setting)
         enabledPackages = pkgs
         val state = ReaderDetection.detect(enabled, touch, services, setting)
         readerPackage = state.readerPackage

@@ -130,13 +130,15 @@ object ConfigSpec {
             "提示：拼音或手写组字有候选时，底行空格左侧按键变为左移、右侧按键变为右移，空格上屏"),
         Item("candidateNavEnter", "回车键并入右移候选", false, Group.CANDIDATE,
             "提示：开启后，组字有候选时回车/发送键也变为右移；关闭时保留回车/发送原功能"),
+        Item("quietQuickDigits", "快点数字键盘不朗读", true, Group.CANDIDATE,
+            "提示：开启后，快速点击数字不再出现一个数字朗读两遍的情况"),
         // 键盘状态提示
         Item("announceMode", "切换键盘类型、大小写状态时提示", true, Group.STATE),
         Item("announceOnShow", "键盘弹出时朗读键盘类型", true, Group.STATE),
         Item("announceHide", "键盘关闭时提示", true, Group.STATE),
         Item("voiceZoneHint", "语音输入操作提示", true, Group.STATE,
             "提示：长按空格时左上滑动取消输入，右上滑直接发送。"),
-        Item("suppressRepeatKeySpeak", "重复按键不朗读键名", true, Group.STATE,
+        Item("suppressRepeatKeySpeak", "重复按键不朗读键名", true, Group.CANDIDATE,
             "提示：连续按下删除、左移、右移等按键时只读第一次，避免打断候选词或删除朗读"),
         // 震动
         Item("touchVibrate", "触摸震动", true, Group.VIBRATE),
@@ -606,6 +608,8 @@ object ConfigSpec {
         IntItem("spaceHoldMs", "空格键停留时间", 1000, holdOptions, Group.HOLD),
         IntItem("enterHoldMs", "回车键停留时间", 1000, holdOptions, Group.HOLD),
         IntItem("symbolScrollMs", "符号翻页停留时间", 800, holdOptions, Group.HOLD),
+        IntItem("digitSpeakDelayMs", "朗读延迟", 100,
+            listOf(60, 80, 100, 120, 150, 180).map { it to "$it 毫秒" }, Group.CANDIDATE),
         IntItem("explainMaxLen", "逐字解释字数", 0, listOf(
             0 to "全部", 1 to "1 个字", 2 to "2 个字", 3 to "3 个字", 4 to "4 个字", 5 to "5 个字",
         ), Group.CANDIDATE),

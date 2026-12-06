@@ -1,4 +1,5 @@
 import io.github.doubaoa11y.hook.ReaderControlPolicy;
+import io.github.doubaoa11y.XinzhiBroadcast;
 import io.github.doubaoa11y.hook.ReaderControlPolicy.Conditions;
 import io.github.doubaoa11y.hook.ReaderDetection;
 import io.github.doubaoa11y.hook.ReaderDetection.Service;
@@ -38,7 +39,8 @@ public final class ReaderControlCheck {
         List<Service> otherServices = Arrays.asList(
                 new Service(OTHER, OTHER + ".Service", false),
                 new Service("example.touch", "example.touch.Service", true));
-        for (String pkg : Arrays.asList(BOYI, BOYI_OLD, DIANMING)) {
+        for (String pkg : Arrays.asList(BOYI, BOYI_OLD, DIANMING, ReaderDetection.XINZHI,
+                "fyi.quin.backtalk", "fyi.quin.backtalk.test", "io.github.aaron_gh.sandfly")) {
             String setting = pkg + "/.Service";
             equal(new State(pkg, true), detection.detect(true, true, empty, setting),
                     "secure setting fallback for " + pkg);
@@ -50,6 +52,25 @@ public final class ReaderControlCheck {
         }
 
         Service unknown = new Service(OTHER, OTHER + ".Service", false);
+        String xinzhi = ReaderDetection.XINZHI;
+        String main = ReaderDetection.XINZHI_MAIN;
+        List<Service> staleMain = Collections.singletonList(
+                new Service(xinzhi, "com.prudence.reader.TalkBackService", true));
+        for (String other : Arrays.asList(xinzhi + "/com.prudence.reader.TouchBackService",
+                xinzhi + "/com.google.android.marvin.talkback.TalkBackService")) {
+            equal(false, detection.enabledComponents(staleMain, other).contains(main),
+                    "sibling service alone cannot enable pass-through");
+            equal(true, detection.enabledComponents(empty, other + ":" + main).contains(main),
+                    "main service enabled alongside sibling");
+        }
+        equal(true, detection.enabledComponents(staleMain, null).contains(main), "manager fallback");
+        equal(false, detection.enabledComponents(staleMain, "").contains(main), "explicitly disabled");
+        XinzhiBroadcast region = XinzhiBroadcast.INSTANCE;
+        equal(-1, region.region(false, true, 900), "ineligible even with layer attached");
+        equal(0, region.region(true, true, null), "expanded upper layer requests full screen");
+        equal(-1, region.region(true, false, null), "half screen before layout");
+        equal(-1, region.region(true, false, 0), "zero top must never open full screen");
+        equal(900, region.region(true, false, 900), "half screen uses screen Y unchanged");
         Service named = new Service("example.named", "example.named.ScreenReaderService", false);
         Service touch = new Service("example.touch", "example.touch.Service", true);
         equal(new State(touch.getPkg(), false),

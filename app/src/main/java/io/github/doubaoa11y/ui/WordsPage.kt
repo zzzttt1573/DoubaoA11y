@@ -69,20 +69,21 @@ class WordsPage(private val act: SettingsActivity) {
         return if (custom.containsKey(r.c)) "$base（自定义）" else base
     }
 
-    fun show() {
-        act.title = act.titleOf(SettingsActivity.WORDS)
+    fun fill(root: LinearLayout) {
         val pad = act.pad
-        val root = LinearLayout(act).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, 0)
-        }
-        fill(root, standalone = true)
-        act.setContentView(root)
-    }
-
-    fun fill(root: LinearLayout, standalone: Boolean = false) {
-        val pad = act.pad
-        root.addView(act.heading(act.titleOf(SettingsActivity.WORDS), if (standalone) 22f else 18f))
+        root.addView(act.button("恢复默认解释词库") {
+            AlertDialog.Builder(act)
+                .setMessage("确定要恢复默认解释词库吗？这会清空所有自定义解释词。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确定") { _, _ ->
+                    act.prefs.edit().putString(SettingsActivity.PREF_WORDS, "").apply()
+                    custom.clear()
+                    refresh()
+                    act.send(null)
+                    act.toast("已恢复默认解释词库")
+                }
+                .show()
+        })
         WordTransfer.fill(act, root)
 
         val bar = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL }
@@ -132,33 +133,7 @@ class WordsPage(private val act: SettingsActivity) {
         val list = ListView(act)
         list.adapter = adapter
         list.setOnItemClickListener { _, _, pos, _ -> edit(shown[pos]) }
-        if (standalone) {
-            root.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        } else {
-            val h = (act.resources.displayMetrics.heightPixels * 0.72f).toInt().coerceAtLeast(pad * 20)
-            var lastY = 0f
-            list.setOnTouchListener { v, ev ->
-                when (ev.actionMasked) {
-                    android.view.MotionEvent.ACTION_DOWN -> {
-                        lastY = ev.y
-                        v.parent?.requestDisallowInterceptTouchEvent(true)
-                    }
-                    android.view.MotionEvent.ACTION_MOVE -> {
-                        val dy = ev.y - lastY
-                        val atTop = list.firstVisiblePosition == 0 && (list.getChildAt(0)?.top ?: 0) >= 0
-                        val atBottom = list.lastVisiblePosition >= shown.lastIndex &&
-                            (list.getChildAt(list.childCount - 1)?.bottom ?: 0) <= list.height
-                        if ((dy > 0 && atTop) || (dy < 0 && atBottom)) {
-                            v.parent?.requestDisallowInterceptTouchEvent(false)
-                        } else {
-                            v.parent?.requestDisallowInterceptTouchEvent(true)
-                        }
-                    }
-                }
-                false
-            }
-            root.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h))
-        }
+        root.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         fun doSearch() = filter(input.text.toString().trim(), onlyCustom.isChecked)
         search.setOnClickListener { doSearch() }

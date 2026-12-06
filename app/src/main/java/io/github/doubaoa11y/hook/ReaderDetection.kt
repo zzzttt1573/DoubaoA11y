@@ -8,9 +8,20 @@ object ReaderDetection {
         val readerOn: Boolean get() = touchExploration || readerPackage.isNotEmpty()
     }
 
-    private val readerPackages = ReaderControlPolicy.packages + setOf(
+    const val XINZHI = io.github.doubaoa11y.XinzhiBroadcast.PACKAGE
+    const val XINZHI_MAIN = "$XINZHI/com.prudence.reader.TalkBackService"
+    val manualDirectReaders = setOf("fyi.quin.backtalk", "fyi.quin.backtalk.test", "io.github.aaron_gh.sandfly")
+
+    // Secure 设置反映当前启用项，避免刚关闭的服务仍残留在管理器快照中。
+    fun enabledComponents(services: List<Service>, setting: String?): Set<String> =
+        (if (setting == null) services else parseServices(setting)).mapTo(HashSet()) {
+            val name = if (it.name.startsWith('.')) it.pkg + it.name else it.name
+            "${it.pkg}/$name"
+        }
+
+    private val readerPackages = ReaderControlPolicy.packages + manualDirectReaders + setOf(
         "com.google.android.marvin.talkback", "com.android.tback", "com.nirenr.talkman",
-        "com.samsung.android.accessibility.talkback", "io.github.aaron_gh.sandfly",
+        "com.samsung.android.accessibility.talkback", XINZHI,
     )
 
     // 自动化工具、跳广告、输入法及其他已知辅助服务。

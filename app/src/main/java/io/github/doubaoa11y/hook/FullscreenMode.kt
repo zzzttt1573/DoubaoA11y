@@ -669,6 +669,16 @@ object FullscreenMode {
     /** 手势区在屏幕上的矩形 */
     fun gestureBounds(): Rect? = layer?.screenRect()
 
+    /** 半屏也从当前窗口的已布局 InputView 读取屏幕坐标。 */
+    fun measuredKeyboardTop(): Int? {
+        val root = ViewA11yHooks.service?.window?.window?.peekDecorView() as? ViewGroup ?: return null
+        val input = cachedInputView(root) ?: return null
+        if (!input.isShown || input.width <= 0 || input.height <= 0) return null
+        val location = IntArray(2)
+        input.getLocationOnScreen(location)
+        return location[1].takeIf { it > 0 }
+    }
+
     /** 键盘顶边在屏幕上的 y（上半屏手势区和下半屏键盘区的分界）；拿不到返回 -1 */
     fun keyboardTopOnScreen(): Int {
         if (!active) return -1

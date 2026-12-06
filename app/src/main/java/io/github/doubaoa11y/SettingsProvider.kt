@@ -134,6 +134,11 @@ class SettingsProvider : ContentProvider() {
                 )
                 ReaderBridge.talkmanPassThrough(ctx, rect)
             }
+            "xinzhiPassThrough" -> {
+                val region = requireNotNull(arg?.toIntOrNull())
+                XinzhiBroadcast.send(ctx, region)
+                Bundle().apply { putBoolean("applied", true) }
+            }
             "readerControl" -> {
                 val pkg = extras?.getString("pkg").orEmpty()
                 val on = extras?.getBoolean("on", true) != false

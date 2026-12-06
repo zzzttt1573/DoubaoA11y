@@ -1,3 +1,4 @@
+import io.github.doubaoa11y.ConfigSpec;
 import io.github.doubaoa11y.ui.BackupFormat;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
@@ -23,11 +24,18 @@ public final class BackupFormatCheck {
         LinkedHashMap<String, Object> values = new LinkedHashMap<>();
         values.put("nativeEnter", true);
         values.put("typeMode", 2);
+        values.put("quietQuickDigits", false);
+        values.put("digitSpeakDelayMs", 150);
         values.put("ttsVolume", 85);
         values.put("editOptions", "47,13,16");
         byte[] bytes = BackupFormat.INSTANCE.encode(values, "高\t提高\n", false);
         BackupFormat.Data result = BackupFormat.INSTANCE.parse(bytes);
-        check(result.getSettings().equals(values));
+        // 旧版固定项不再恢复；原全屏输入模式迁移为抬手输入和上半屏手势。
+        LinkedHashMap<String, Object> expectedSettings = new LinkedHashMap<>(values);
+        expectedSettings.remove("nativeEnter");
+        expectedSettings.put("typeMode", ConfigSpec.TYPE_LIFT);
+        expectedSettings.put("upperGestureMode", ConfigSpec.UPPER_ON);
+        check(result.getSettings().equals(expectedSettings));
         check("高\t提高\n".equals(result.getWords()));
         check(Boolean.FALSE.equals(result.getShowLauncher()));
         BackupFormat.Data partial = parse(file("{}", ""));

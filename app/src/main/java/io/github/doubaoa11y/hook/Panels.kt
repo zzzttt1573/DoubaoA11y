@@ -176,6 +176,7 @@ object Panels {
             val panel = find(root) ?: return false
             if (!panel.isShown) return false
             note(panel, triggerFocus = false)
+            TouchGuard.syncPanel()
             TatansBridge.update("打开读屏面板")
             L.i("打开了 ${panel.javaClass.simpleName}，交给读屏")
             schedulePanelFocus(panel)

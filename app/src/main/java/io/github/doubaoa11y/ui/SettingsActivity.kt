@@ -75,10 +75,7 @@ class SettingsActivity : Activity() {
         autoOffLog()
         AppStorage.ensureDirsIfPermitted(this)
         pad = (16 * resources.displayMetrics.density).toInt()
-        page = when (val raw = intent.getStringExtra(EXTRA_PAGE) ?: HOME) {
-            WORDS -> CANDIDATE
-            else -> raw
-        }
+        page = intent.getStringExtra(EXTRA_PAGE) ?: HOME
         if (page == HOME) {
             runCatching { if (!Shortcut.shown(this)) Shortcut.setShown(this, true) }
         }
@@ -99,7 +96,7 @@ class SettingsActivity : Activity() {
         super.onResume()
         AppStorage.onResume(this)
         PatchWizardPage.onResume(this)
-        if (pausedOnce && page in setOf(CANDIDATE, STATE, SOUND, BACKUP)) {
+        if (pausedOnce && page in setOf(CANDIDATE, WORDS, STATE, SOUND, BACKUP)) {
             build()
         }
         // 使用须知还没同意时先不查状态，免得读屏读状态盖过须知
@@ -179,11 +176,18 @@ class SettingsActivity : Activity() {
             CANDIDATE -> {
                 addKeys(root, "charExplain", "explainMaxLen", "candidateNav", "candidateNavEnter")
                 root.addView(note("提示：如果26键找不到右侧的右移，请在豆包输入法app内调整键盘布局，或开启“回车键并入右移候选”"))
+                addKeys(root, "quietQuickDigits", "digitSpeakDelayMs", "suppressRepeatKeySpeak")
+                root.addView(heading(titleOf(WORDS)))
+                root.addView(entry(WORDS))
+            }
+            WORDS -> {
                 WordsPage(this).fill(root)
+                setContentView(root)
+                return
             }
             STATE -> {
                 root.addView(heading("键盘状态提示"))
-                addKeys(root, "announceMode", "announceOnShow", "announceHide", "voiceZoneHint", "suppressRepeatKeySpeak")
+                addKeys(root, "announceMode", "announceOnShow", "announceHide", "voiceZoneHint")
                 root.addView(heading("音效"))
                 SoundPage.fill(this, root)
                 root.addView(heading("震动"))

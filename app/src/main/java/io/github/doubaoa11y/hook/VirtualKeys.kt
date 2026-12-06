@@ -72,7 +72,10 @@ object VirtualKeys {
      * 让键盘区域走“摸键读键抬手输入”，保益/点明关了触摸浏览后下半屏照样能朗读、能打字。
      */
     val touchMode: Boolean get() =
-        A11yState.directTouch || (A11yState.active && TatansBridge.requested) || readerPauseTouch
+        A11yState.directTouch || (A11yState.active && TatansBridge.requested) || readerPauseTouch ||
+            (A11yState.active && Config.b("tatansFast") && keepFocus &&
+                ((A11yState.xinzhiMain && XinzhiPassThrough.requested) || (android.os.Build.VERSION.SDK_INT >= 30 &&
+                    A11yState.readerPackage in ReaderDetection.manualDirectReaders)))
 
     private val readerPauseTouch: Boolean get() = A11yState.recording && ReaderControl.requested
 
@@ -513,8 +516,41 @@ object VirtualKeys {
     }
 
     private var current: Target? = null
+    private var exploredTarget = false
+    private var pendingDigit: Runnable? = null
+
+    fun cancelDigitSpeech() {
+        pendingDigit?.let(main::removeCallbacks)
+        pendingDigit = null
+    }
+
+    private fun announceExploredTarget(t: Target, first: Boolean) {
+        if (first && KeyboardState.boardName == "数字键盘" && t.name.length == 1 && t.name[0] in '0'..'9' &&
+            t.key?.mainName() == t.name && Config.b("quietQuickDigits") &&
+            Config.i("typeMode") == io.github.doubaoa11y.ConfigSpec.TYPE_LIFT &&
+            InputPrivacy.mayRead() && !InputPrivacy.isCurrentPassword() &&
+            (Config.b("speakByReader") || Config.b("ttsInputEcho") || TatansBridge.readerEventsSuppressed)) {
+            pendingDigit = Runnable {
+                pendingDigit = null
+                ServiceHooks.guarded("VirtualKeys.digitSpeech") {
+                    if (current === t && t.editor == Candidates.editorSessionSeq && enabled &&
+                        KeyboardState.boardName == "数字键盘") speakTargetName(t.name)
+                }
+            }.also { main.postDelayed(it, Config.i("digitSpeakDelayMs").coerceIn(60, 180).toLong()) }
+        } else {
+            speakTargetName(t.name)
+        }
+    }
 
     private fun explore(root: View, ev: MotionEvent, rx: Float, ry: Float): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_HOVER_ENTER) {
+            cancelDigitSpeech()
+            exploredTarget = false
+            current = null
+        } else if (ev.actionMasked == MotionEvent.ACTION_HOVER_EXIT) {
+            cancelDigitSpeech()
+            exploredTarget = false
+        }
         if (inFocusArea(root, ry)) {
             // 工具栏上方（翻译栏、超级联想）：交给读屏焦点，模块不读、抬手不输入
             if (current != null) L.i("手指到了工具栏上方，交给读屏")
@@ -554,7 +590,8 @@ object VirtualKeys {
                 if (EditPanel.isOpen) L.i("编辑面板打开时摸到「${t.name}」${if (t.key != null) "（键盘键）" else t.view?.javaClass?.simpleName ?: ""}")
                 Haptic.tick()
                 Sound.play(if (t.view?.javaClass?.simpleName?.contains("Candidate") == true) "scroll" else "key")
-                speakTargetName(t.name)
+                announceExploredTarget(t, first = !exploredTarget)
+                exploredTarget = true
                 if (t.key != null && t.kb != null) {
                     scheduleHold(t.kb, t.key)
                     scheduleSymbolScroll(root, t.kb, t.key, rx, ry)
@@ -1192,6 +1229,7 @@ object VirtualKeys {
     }
 
     private fun cancelHold() {
+        cancelDigitSpeech()
         holdRunnable?.let { main.removeCallbacks(it) }
         holdRunnable = null
         cancelScroll()
@@ -1562,8 +1600,7 @@ object VirtualKeys {
             MotionEvent.ACTION_MOVE -> MotionEvent.ACTION_HOVER_MOVE
             MotionEvent.ACTION_UP -> MotionEvent.ACTION_HOVER_EXIT
             MotionEvent.ACTION_CANCEL -> {
-                cancelHold()
-                current = null
+                cancelExplore()
                 return true
             }
             else -> return true // 第二根手指等，忽略
@@ -1954,11 +1991,15 @@ object VirtualKeys {
      * 这时要把第一根手指的事全撤掉，不能让它在抬手时把那个键打出去。
      */
     fun cancelExplore() {
+        exploredTarget = false
         cancelHold()
         current = null
     }
 
     fun reset() {
+        cancelDigitSpeech()
+        current = null
+        exploredTarget = false
         holdRunnable?.let { main.removeCallbacks(it) }
         holdRunnable = null
         cancelScroll()

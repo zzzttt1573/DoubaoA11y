@@ -136,6 +136,7 @@ object Speaker {
 
     private const val PKG_TALKMAN = "com.nirenr.talkman"
     private const val PKG_DIANMING = "com.dianming.phoneapp"
+    private const val PKG_XINZHI = "com.aaa.xzhd.xzreader.voiceback"
 
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
@@ -177,6 +178,19 @@ object Speaker {
             // 点明读屏在 TouchExplorationClosed 穿透状态下会静默所有无障碍事件播报，直接走 ISpeakService.speak
             if (A11yState.readerPackage == PKG_DIANMING && ReaderControl.requested) {
                 if (speakViaDianming(text)) return
+            }
+            // 心智读屏对 TYPE_VIEW_HOVER_ENTER(128) 有触摸状态与时间窗过滤，穿透态下候选词和上半屏手势易被丢弃；
+            // 改发 TYPE_ANNOUNCEMENT(16384) 直达播报路径。
+            if (A11yState.readerPackage == PKG_XINZHI) {
+                @Suppress("DEPRECATION")
+                val ev = event(AccessibilityEvent.TYPE_ANNOUNCEMENT)
+                ev.packageName = pkg
+                ev.className = "android.inputmethodservice.Keyboard\$Key"
+                ev.text.add(text)
+                ev.contentDescription = text
+                ev.eventTime = now
+                m.sendAccessibilityEvent(ev)
+                return
             }
             // 解说收到无 source 的 HOVER_ENTER 时，若当前未按屏且上一条事件恰好是编辑框的
             // TYPE_VIEW_TEXT_SELECTION_CHANGED(8192)（常见于抬手打字刚写入组字串后），会静默丢弃播报。
