@@ -184,14 +184,15 @@ object ReaderBridge {
         }
     }
 
-    fun talkmanPassThrough(ctx: Context, rect: Rect): Bundle {
+    fun talkmanPassThrough(ctx: Context, rect: Rect, pkg: String = TALKMAN_PKG): Bundle {
         val c = ctx.applicationContext ?: ctx
+        val target = if (pkg == TALKMAN_PKG || pkg.startsWith("$TALKMAN_PKG.")) pkg else TALKMAN_PKG
         val ok = try {
             val area = if (rect.isEmpty) Rect(-1, 0, 0, 0) else Rect(rect)
             c.sendBroadcast(
                 Intent(TALKMAN_SHOW)
                     .putExtra(TALKMAN_RECT, area)
-                    .setPackage(TALKMAN_PKG)
+                    .setPackage(target)
                     .addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
             )
             true

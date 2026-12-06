@@ -82,8 +82,9 @@ object TatansBridge {
     val readerEventsSuppressed: Boolean get() = visible && applied?.let {
         it.generation == connGeneration && it.suppressed && desired?.second == true
     } == true
-    /** 已经发给解说的穿透区域 */
+    /** 已经发给解说的穿透区域与目标包名 */
     private val talkmanLastSent = Rect()
+    private var talkmanLastPkg = TALKMAN
     /** 键盘窗口显示着（收起动画期间也算收起） */
     @Volatile private var visible = false
 
@@ -183,7 +184,7 @@ object TatansBridge {
         refresh("初始化")
         // 豆包进程重启前可能给解说设过穿透，还没来得及撤掉：启动时先撤一次
         try {
-            if (running(TALKMAN)) sendTalkman(Rect(), "初始化")
+            activeTalkmanPackage()?.let { sendTalkman(Rect(), "初始化", it) }
         } catch (t: Throwable) {
             L.hookError("TatansBridge.initTalkman", t)
         }
@@ -226,9 +227,36 @@ object TatansBridge {
         }
     }
 
+    /** 当前正在运行的解说读屏包名（兼容标准版 com.nirenr.talkman、极客版/lite com.nirenr.talkman.geek 等） */
+    private fun activeTalkmanPackage(): String? {
+        if (ReaderDetection.isTalkman(A11yState.readerPackage)) return A11yState.readerPackage
+        val cached = A11yState.enabledPackages
+        if (cached.isNotEmpty() || !A11yState.active) {
+            cached.firstOrNull { ReaderDetection.isTalkman(it) }?.let { return it }
+            if (cached.isNotEmpty()) return null
+        }
+        try {
+            val list = am?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+            val found = list?.firstOrNull {
+                val p = it.resolveInfo?.serviceInfo?.packageName
+                p != null && ReaderDetection.isTalkman(p)
+            }?.resolveInfo?.serviceInfo?.packageName
+            if (found != null) return found
+        } catch (_: Throwable) {
+        }
+        return try {
+            val s = Settings.Secure.getString(ctx?.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
+            s.split(':').asSequence()
+                .map { it.substringBefore('/').trim() }
+                .firstOrNull { ReaderDetection.isTalkman(it) }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun wanted(): Boolean = (Config.b("tatansFast") || FullscreenMode.active) && A11yState.active && running(PKG)
 
-    private fun talkmanWanted(): Boolean = (Config.b("tatansFast") || FullscreenMode.active) && A11yState.active && running(TALKMAN)
+    private fun talkmanWanted(): Boolean = (Config.b("tatansFast") || FullscreenMode.active) && A11yState.active && activeTalkmanPackage() != null
 
     /** 读屏状态、设置变化后：该连就连，不该连就撤掉穿透并断开 */
     fun refresh(why: String) {
@@ -501,7 +529,15 @@ object TatansBridge {
                 val tatansWant = if (suppress) tatansFullRect(ctx, want) else want
                 send(tatansWant, why, suppress)
             }
-            if (talkman && (talkmanDirty || talkmanPending != null || want != talkmanLastSent)) sendTalkman(want, why)
+            if (talkman) {
+                val targetPkg = activeTalkmanPackage() ?: talkmanLastPkg
+                if (targetPkg != talkmanLastPkg && !talkmanLastSent.isEmpty) {
+                    sendTalkman(Rect(), "切换解说包", talkmanLastPkg)
+                }
+                if (talkmanDirty || talkmanPending != null || want != talkmanLastSent || targetPkg != talkmanLastPkg) {
+                    sendTalkman(want, why, targetPkg)
+                }
+            }
         } catch (t: Throwable) {
             L.hookError("TatansBridge.update", t)
         }
@@ -517,25 +553,28 @@ object TatansBridge {
         main.postDelayed(retryTransmission, 1000)
     }
 
-    private fun sendTalkman(r: Rect, why: String) {
+    private fun sendTalkman(r: Rect, why: String, targetPkg: String = activeTalkmanPackage() ?: talkmanLastPkg) {
         val c = ctx ?: return
+        val pkg = if (ReaderDetection.isTalkman(targetPkg)) targetPkg else TALKMAN
         val copy = Rect(r)
         talkmanUsed = true
-        if (talkmanPending == copy) return
+        if (talkmanPending == copy && talkmanLastPkg == pkg) return
         talkmanPending = copy
+        talkmanLastPkg = pkg
         val session = ServiceHooks.generation
         worker().post {
             val ok = try {
                 val area = if (copy.isEmpty) Rect(-1, 0, 0, 0) else copy
-                c.sendBroadcast(Intent(TALKMAN_SHOW).putExtra(TALKMAN_RECT, area).setPackage(TALKMAN)
+                c.sendBroadcast(Intent(TALKMAN_SHOW).putExtra(TALKMAN_RECT, area).setPackage(pkg)
                     .addFlags(Intent.FLAG_RECEIVER_FOREGROUND))
                 true
             } catch (t: Throwable) {
-                L.w("解说直发失败（$why），尝试代理")
+                L.w("解说直发失败（$why，$pkg），尝试代理")
                 runCatching {
                     c.contentResolver.call(proxyUri, "talkmanPassThrough", null, Bundle().apply {
                         putInt("left", copy.left); putInt("top", copy.top)
                         putInt("right", copy.right); putInt("bottom", copy.bottom)
+                        putString("pkg", pkg)
                     })?.getBoolean("applied") == true
                 }.getOrDefault(false)
             }
@@ -547,12 +586,13 @@ object TatansBridge {
                     if (ok) {
                         talkmanLastSent.set(copy)
                         if (why != "广播补发") main.postDelayed({
-                            if (session == ServiceHooks.generation && talkmanPending == null && talkmanLastSent == copy)
-                                sendTalkman(copy, "广播补发")
+                            if (session == ServiceHooks.generation && talkmanPending == null &&
+                                talkmanLastSent == copy && talkmanLastPkg == pkg)
+                                sendTalkman(copy, "广播补发", pkg)
                         }, 650)
                     }
                     if (!copy.isEmpty && (session != ServiceHooks.generation || !visible || !ServiceHooks.allowsPassThrough())) {
-                        sendTalkman(Rect(), "旧会话返回")
+                        sendTalkman(Rect(), "旧会话返回", pkg)
                     } else if (!ok) retry()
                     else if (visible && session != ServiceHooks.generation) update("新会话")
                 }

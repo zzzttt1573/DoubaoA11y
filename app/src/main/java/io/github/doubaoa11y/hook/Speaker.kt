@@ -134,7 +134,6 @@ object Speaker {
         }
     }
 
-    private const val PKG_TALKMAN = "com.nirenr.talkman"
     private const val PKG_DIANMING = "com.dianming.phoneapp"
     private const val PKG_XINZHI = "com.aaa.xzhd.xzreader.voiceback"
 
@@ -195,7 +194,7 @@ object Speaker {
             // 解说收到无 source 的 HOVER_ENTER 时，若当前未按屏且上一条事件恰好是编辑框的
             // TYPE_VIEW_TEXT_SELECTION_CHANGED(8192)（常见于抬手打字刚写入组字串后），会静默丢弃播报。
             // 仅在解说下先发一次无副作用的 HOVER_EXIT(256) 刷新上一事件类型，避免候选和提示偶发漏读。
-            if (A11yState.readerPackage == PKG_TALKMAN) {
+            if (ReaderDetection.isTalkman(A11yState.readerPackage)) {
                 val exit = event(AccessibilityEvent.TYPE_VIEW_HOVER_EXIT)
                 exit.packageName = pkg
                 exit.className = "android.inputmethodservice.Keyboard\$Key"

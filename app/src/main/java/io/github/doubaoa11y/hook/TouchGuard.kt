@@ -33,7 +33,11 @@ object TouchGuard {
             val name = if (A11yState.readerPackage == "io.github.aaron_gh.sandfly") "SandFly" else "Backtalk"
             "$name：按实际收到的触摸或悬停操作，可在读屏 Direct touch 中切换豆包输入法直触"
         }
-        "com.android.tback", "com.nirenr.talkman" -> "按实际事件使用区域穿透或悬停手势"
-        else -> "保留触摸浏览，使用悬停和读屏无障碍动作；用户关闭触摸浏览时使用直接触摸"
+        "com.android.tback" -> "按实际事件使用区域穿透或悬停手势"
+        else -> if (ReaderDetection.isTalkman(A11yState.readerPackage)) {
+            "按实际事件使用区域穿透或悬停手势"
+        } else {
+            "保留触摸浏览，使用悬停和读屏无障碍动作；用户关闭触摸浏览时使用直接触摸"
+        }
     }
 }

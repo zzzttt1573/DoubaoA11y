@@ -180,12 +180,10 @@ class SelectionSpeechGate {
  *   用 [cancelSelectionDelayMs] 在其开口后干净覆盖。
  */
 object SelectionOverrideTiming {
-    private const val PKG_TALKMAN = "com.nirenr.talkman"
-
     fun selectionDelayMs(readerPackage: String): Long = 30L
 
     fun cancelSelectionDelayMs(readerPackage: String): Long =
-        if (readerPackage == PKG_TALKMAN || readerPackage.isEmpty()) 140L else 45L
+        if (ReaderDetection.isTalkman(readerPackage) || readerPackage.isEmpty()) 140L else 45L
 
     fun textChangeDelayMs(readerPackage: String): Long = 55L
 

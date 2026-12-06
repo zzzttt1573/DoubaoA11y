@@ -141,7 +141,8 @@ class SettingsProvider : ContentProvider() {
                     extras?.getInt("right", 0) ?: 0,
                     extras?.getInt("bottom", 0) ?: 0
                 )
-                ReaderBridge.talkmanPassThrough(ctx, rect)
+                val pkg = extras?.getString("pkg").orEmpty()
+                ReaderBridge.talkmanPassThrough(ctx, rect, pkg)
             }
             "xinzhiPassThrough" -> {
                 val region = requireNotNull(arg?.toIntOrNull())

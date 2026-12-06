@@ -10,7 +10,11 @@ object ReaderDetection {
 
     const val XINZHI = io.github.doubaoa11y.XinzhiBroadcast.PACKAGE
     const val XINZHI_MAIN = "$XINZHI/com.prudence.reader.TalkBackService"
+    const val TALKMAN_PREFIX = "com.nirenr.talkman"
     val manualDirectReaders = setOf("fyi.quin.backtalk", "fyi.quin.backtalk.test", "io.github.aaron_gh.sandfly")
+
+    /** 解说读屏全系列包名（标准版 com.nirenr.talkman、极客版/lite com.nirenr.talkman.geek 等） */
+    fun isTalkman(pkg: String): Boolean = pkg == TALKMAN_PREFIX || pkg.startsWith("$TALKMAN_PREFIX.")
 
     // Secure 设置反映当前启用项，避免刚关闭的服务仍残留在管理器快照中。
     fun enabledComponents(services: List<Service>, setting: String?): Set<String> =
@@ -59,7 +63,7 @@ object ReaderDetection {
     private fun priority(service: Service): Int = with(service) {
         when {
             notReaderClasses.any { name.contains(it) } || notReaderPrefixes.any { pkg.startsWith(it) } -> 0
-            pkg in readerPackages -> 4
+            pkg in readerPackages || isTalkman(pkg) -> 4
             requestsTouch -> 3
             name.endsWith("TalkBackService") || name.endsWith("SoundBackService") ||
                 name.contains("ScreenReader") -> 2
