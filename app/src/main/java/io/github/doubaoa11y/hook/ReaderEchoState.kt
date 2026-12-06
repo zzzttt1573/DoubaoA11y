@@ -310,6 +310,66 @@ object CandidatePages {
 }
 
 /**
+ * 候选栏条目文本匹配：
+ * 豆包候选栏对长常用语（CandidateItemCommonPhraseView）和超长候选词会直接截断 TextView 文案并拼接“...”/“…”
+ * （例如完整内容「https://jieshuo.ltd/」在候选栏里显示为「https://ji...」），也可能折叠换行/连续空白。
+ * 这里区分精确匹配与截断匹配，既允许常用语/长候选正常命中，又避免把普通短候选误判为长词的前缀。
+ */
+object CandidateTextMatch {
+    enum class Kind { NONE, TRUNCATED, EXACT }
+
+    private val whitespaceRegex = Regex("\\s+")
+    private val lineBreakRegex = Regex("[\\r\\n]+")
+
+    fun match(displayed: String?, word: String): Kind {
+        val rawShown = displayed?.trim().orEmpty()
+        val rawWord = word.trim()
+        if (rawShown.isEmpty() || rawWord.isEmpty()) return Kind.NONE
+        if (rawShown == rawWord) return Kind.EXACT
+
+        val shownNormSpace = rawShown.replace(whitespaceRegex, " ")
+        val wordNormSpace = rawWord.replace(whitespaceRegex, " ")
+        val wordNoBreaks = rawWord.replace(lineBreakRegex, "")
+        if (shownNormSpace == wordNormSpace || rawShown == wordNoBreaks) return Kind.EXACT
+
+        if (matchesEllipsis(rawShown, rawWord) ||
+            matchesEllipsis(shownNormSpace, wordNormSpace) ||
+            matchesEllipsis(rawShown, wordNoBreaks)
+        ) {
+            return Kind.TRUNCATED
+        }
+        return Kind.NONE
+    }
+
+    private fun matchesEllipsis(shown: String, word: String): Boolean {
+        val tailPrefix = stripTrailingEllipsis(shown)
+        if (tailPrefix != null) {
+            if (tailPrefix.isNotEmpty() && word.length > tailPrefix.length && word.startsWith(tailPrefix)) return true
+            val pTrim = tailPrefix.trimEnd()
+            if (pTrim.isNotEmpty() && word.length > pTrim.length && word.startsWith(pTrim)) return true
+        }
+        val sep = when {
+            "..." in shown -> "..."
+            "…" in shown -> "…"
+            else -> return false
+        }
+        val idx = shown.indexOf(sep)
+        if (idx <= 0 || idx + sep.length >= shown.length) return false
+        val prefix = shown.substring(0, idx)
+        val suffix = shown.substring(idx + sep.length)
+        if (prefix.isEmpty() || suffix.isEmpty()) return false
+        return word.length > prefix.length + suffix.length &&
+            word.startsWith(prefix) && word.endsWith(suffix)
+    }
+
+    private fun stripTrailingEllipsis(s: String): String? = when {
+        s.endsWith("...") -> s.dropLast(3)
+        s.endsWith("…") -> s.dropLast(1)
+        else -> null
+    }
+}
+
+/**
  * 双指单击/双击与滑/拖判定纯逻辑策略：
  * - 双指双击窗口以“第 1 拍抬手到第 2 拍按下”的空中间隔衡量，避免第 2 拍按住耗时吃掉窗口；
  * - 拖动开启且当前方向绑定了拖动动作时，先挂起普通滑动，短按抬手走普通滑动、按住超过进入阈值走拖动，绝不同时触发两次。

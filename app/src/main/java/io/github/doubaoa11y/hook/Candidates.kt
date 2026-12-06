@@ -180,7 +180,7 @@ object Candidates {
                 if (request === req) { request = null; failed() }
             }
             current.count { it == word } != 1 || rawPositions[word] == -1 -> { request = null; return failed() }
-            else -> VirtualKeys.clickBoundCandidate(word, rawPositions[word] ?: i, ::valid, ::dispatch) {
+            else -> VirtualKeys.clickBoundCandidate(word, hostPositions.getOrElse(i) { rawPositions[word] ?: i }, ::valid, ::dispatch) {
                 if (request === req && req.phase == Phase.UNDISPATCHED) {
                     request = null
                     if (editorSessionSeq == req.editorSessionSeq && ic === connection && VirtualKeys.enabled) failed()

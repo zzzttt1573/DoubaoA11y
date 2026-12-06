@@ -616,6 +616,7 @@ object VirtualKeys {
                         val item = candidateItem(root, c.view)
                         val word = if (item != null && Candidates.hasVisibleCandidates()) {
                             Candidates.current.singleOrNull { it.isNotBlank() && containsExactText(item, it) }
+                                ?: Candidates.current.singleOrNull { it.isNotBlank() && matchesCandidateText(item, it) }
                         } else null
                         if (item != null && word != null) {
                             Candidates.commitTouched(word, c.editor, c.snapshot)
@@ -1793,7 +1794,7 @@ object VirtualKeys {
         try {
             val holder = de.robv.android.xposed.XposedHelpers.callMethod(rv, "findViewHolderForAdapterPosition", index)
             val item = holder?.let { de.robv.android.xposed.XposedHelpers.getObjectField(it, "itemView") as? View }
-            if (item != null && (word == null || containsExactText(item, word))) target = item
+            if (item != null && (word == null || matchesCandidateText(item, word))) target = item
         } catch (t: Throwable) {
             L.hookError("VirtualKeys.applyCandidateHighlight", t)
         }
@@ -1808,14 +1809,55 @@ object VirtualKeys {
         }
     }
 
-    private fun containsExactText(v: View, word: String): Boolean {
-        if (v is android.widget.TextView && v.text?.toString()?.trim() == word) return true
+    private fun candidateMatchKind(v: View, word: String): CandidateTextMatch.Kind {
+        if (v.visibility != View.VISIBLE) return CandidateTextMatch.Kind.NONE
+        var best = CandidateTextMatch.Kind.NONE
+        if (v is android.widget.TextView) {
+            val k = CandidateTextMatch.match(v.text?.toString(), word)
+            if (k == CandidateTextMatch.Kind.EXACT) return k
+            if (k == CandidateTextMatch.Kind.TRUNCATED) best = k
+        }
+        val cd = v.contentDescription?.toString()
+        if (!cd.isNullOrBlank()) {
+            val k = CandidateTextMatch.match(cd, word)
+            if (k == CandidateTextMatch.Kind.EXACT) return k
+            if (k == CandidateTextMatch.Kind.TRUNCATED) best = k
+        }
         if (v is android.view.ViewGroup) {
             for (i in 0 until v.childCount) {
-                if (containsExactText(v.getChildAt(i), word)) return true
+                val k = candidateMatchKind(v.getChildAt(i), word)
+                if (k == CandidateTextMatch.Kind.EXACT) return k
+                if (k == CandidateTextMatch.Kind.TRUNCATED) best = k
             }
         }
-        return false
+        return best
+    }
+
+    private fun containsExactText(v: View, word: String): Boolean =
+        candidateMatchKind(v, word) == CandidateTextMatch.Kind.EXACT
+
+    private fun matchesCandidateText(v: View, word: String): Boolean =
+        candidateMatchKind(v, word) != CandidateTextMatch.Kind.NONE
+
+    private fun findMatchingCandidateItem(
+        rv: android.view.ViewGroup,
+        word: String,
+        index: Int,
+        exactPosition: Boolean,
+    ): View? {
+        val visible = (0 until rv.childCount).map { rv.getChildAt(it) }.filter {
+            it.isShown && it.isEnabled && (!exactPosition ||
+                de.robv.android.xposed.XposedHelpers.callMethod(rv, "getChildAdapterPosition", it) == index)
+        }
+        visible.singleOrNull { candidateMatchKind(it, word) == CandidateTextMatch.Kind.EXACT }?.let { return it }
+        val truncated = visible.filter { candidateMatchKind(it, word) == CandidateTextMatch.Kind.TRUNCATED }
+        if (truncated.size == 1) return truncated[0]
+        if (truncated.size > 1 && index >= 0) {
+            return truncated.singleOrNull {
+                de.robv.android.xposed.XposedHelpers.callMethod(rv, "getChildAdapterPosition", it) == index
+            }
+        }
+        return null
     }
 
     /** 滑动选字时同步滚动豆包候选栏 RecyclerView，并为当前选中项叠加轻量高亮框 */
@@ -1883,10 +1925,7 @@ object VirtualKeys {
             try {
                 if (!rv.isAttachedToWindow || !rv.isShown || rv.rootView !== root ||
                     ViewA11yHooks.service?.window?.window?.decorView !== root) { failed(); return }
-                val item = (0 until rv.childCount).map { rv.getChildAt(it) }.singleOrNull {
-                    it.isShown && it.isEnabled && containsExactText(it, word) && (!exactPosition ||
-                        de.robv.android.xposed.XposedHelpers.callMethod(rv, "getChildAdapterPosition", it) == index)
-                }
+                val item = findMatchingCandidateItem(rv, word, index, exactPosition)
                 if (item != null) {
                     val position = de.robv.android.xposed.XposedHelpers.callMethod(rv, "getChildAdapterPosition", item) as Int
                     val holder = if (position >= 0) de.robv.android.xposed.XposedHelpers.callMethod(rv,
@@ -1901,7 +1940,7 @@ object VirtualKeys {
                                     return try { rv.dispatchTouchEvent(ev) } finally { ev.recycle() }
                                 }
                                 if (!send(MotionEvent.ACTION_DOWN)) false
-                                else if (valid() && item.parent === rv && containsExactText(item, word) &&
+                                else if (valid() && item.parent === rv && matchesCandidateText(item, word) &&
                                     (!exactPosition || de.robv.android.xposed.XposedHelpers.callMethod(rv, "getChildAdapterPosition", item) == index))
                                     send(MotionEvent.ACTION_UP)
                                 else { send(MotionEvent.ACTION_CANCEL); false }
@@ -1910,7 +1949,11 @@ object VirtualKeys {
                         return
                     }
                 }
-                if (retries == 0) { failed(); return }
+                if (retries == 0) {
+                    L.i("候选点击未命中：index=$index exact=$exactPosition childCount=${rv.childCount}")
+                    failed()
+                    return
+                }
                 scrollCandidateBarTo(index, word)
                 main.postDelayed({ attempt(retries - 1) }, 45)
             } catch (t: Throwable) { L.hookError("VirtualKeys.clickBoundCandidate", t); failed() }
