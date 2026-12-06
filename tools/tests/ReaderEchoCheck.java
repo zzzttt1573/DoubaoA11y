@@ -3,7 +3,6 @@ import io.github.doubaoa11y.hook.CandidatePages;
 import io.github.doubaoa11y.hook.EchoTextChange;
 import io.github.doubaoa11y.hook.GestureSpeechFormat;
 import io.github.doubaoa11y.hook.InputPrivacy;
-import io.github.doubaoa11y.hook.Names;
 import io.github.doubaoa11y.hook.RapidMoveDetector;
 import io.github.doubaoa11y.hook.SelectionDelta;
 import io.github.doubaoa11y.hook.SelectionOverrideTiming;
@@ -93,9 +92,6 @@ public final class ReaderEchoCheck {
         s.clear();
         check(!s.snapshot(false, true, null));
 
-        check("A逗号B".equals(Names.INSTANCE.punctuationText("A，B")));
-        check("省略号破折号".equals(Names.INSTANCE.punctuationText("……——")));
-        check("😀abc".equals(Names.INSTANCE.punctuationText("😀abc")));
         check(InputPrivacy.INSTANCE.isPassword(0x81));
         check(InputPrivacy.INSTANCE.isPassword(0x91));
         check(InputPrivacy.INSTANCE.isPassword(0xe1));

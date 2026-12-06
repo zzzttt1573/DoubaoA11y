@@ -7,7 +7,7 @@ import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import java.util.WeakHashMap
 
-/** 统一文本回声（独立 TTS，以及天坦读屏屏蔽 16/8192 期间）。只读操作成功后确认的变化，密码框和无法查询的编辑器保守不补读。 */
+/** 统一文本回声（天坦读屏屏蔽 16/8192 期间）。只读操作成功后确认的变化，密码框和无法查询的编辑器保守不补读。 */
 object TypingEcho {
     private val main = Handler(Looper.getMainLooper())
     private val composing = WeakHashMap<InputConnection, Composing>()
@@ -23,14 +23,10 @@ object TypingEcho {
             start + inserted.length <= body.length && body.regionMatches(start, inserted, 0, inserted.length)
     }
     private data class PendingDelete(val session: Long, val connection: InputConnection, val before: Snapshot)
-    private val suppressedByReader: Boolean get() = TatansBridge.readerEventsSuppressed
     private val enabled: Boolean
-        get() = A11yState.recording && (suppressedByReader || !Config.b("speakByReader")) &&
+        get() = A11yState.recording && TatansBridge.readerEventsSuppressed &&
             ViewA11yHooks.service?.currentInputEditorInfo != null
-    private val inputEchoOn: Boolean get() = suppressedByReader || (!Config.b("speakByReader") && Config.b("ttsInputEcho"))
-    private val deleteEchoOn: Boolean get() = suppressedByReader || (!Config.b("speakByReader") && Config.b("ttsDeleteEcho"))
-    private val voiceEchoOn: Boolean get() = suppressedByReader || (!Config.b("speakByReader") && Config.b("ttsVoiceEcho"))
-    fun observing(): Boolean = enabled && (inputEchoOn || deleteEchoOn || voiceEchoOn)
+    fun observing(): Boolean = enabled
     private fun inputSuppressed(): Boolean = suppressInputSyncDepth > 0 || SystemClock.uptimeMillis() < suppressInputUntil
     private fun deleteSuppressed(): Boolean = SystemClock.uptimeMillis() < suppressDeleteUntil
     fun suppressDeleteFor(ms: Long = 220L) {
@@ -53,11 +49,10 @@ object TypingEcho {
     @PublishedApi internal fun endSuppressInputSync() { suppressInputSyncDepth = (suppressInputSyncDepth - 1).coerceAtLeast(0) }
     fun snapshotForInput(ic: InputConnection): Snapshot? {
         if (!enabled || inputSuppressed() || !InputPrivacy.mayRead()) return null
-        if (!inputEchoOn && !(voiceEchoOn && Voice.needsEchoSnapshot())) return null
         return readSnapshot(ic)
     }
     fun snapshotForDelete(ic: InputConnection): Snapshot? {
-        if (!enabled || !deleteEchoOn || deleteSuppressed() || !InputPrivacy.mayRead()) return null
+        if (!enabled || deleteSuppressed() || !InputPrivacy.mayRead()) return null
         return readSnapshot(ic)
     }
     fun snapshot(ic: InputConnection): Snapshot? {
@@ -71,7 +66,7 @@ object TypingEcho {
         if (argument.isEmpty()) return
         val commit = name == "commitText"
         if (Voice.acceptSuccessfulWrite(argument, commit)) return
-        if (commit && inputEchoOn) Speaker.echo(argument)
+        if (commit) Speaker.echo(argument)
     }
 
     private fun readSnapshot(ic: InputConnection): Snapshot? {
@@ -91,7 +86,7 @@ object TypingEcho {
         if (name == "finishComposingText") {
             val value = composing.remove(ic) ?: return
             if (snapshot(ic)?.text?.let { value.validIn(it) } != true) return
-            if (!Voice.acceptSuccessfulWrite(value.inserted, true) && inputEchoOn) Speaker.echo(value.inserted)
+            if (!Voice.acceptSuccessfulWrite(value.inserted, true)) Speaker.echo(value.inserted)
             return
         }
         val previous = if (name == "commitText") composing.remove(ic) else composing[ic]
@@ -103,7 +98,7 @@ object TypingEcho {
             // 先交给语音事务处理，避免语音组字+确认又被普通输入路径重复朗读。
             if (name == "commitText" && old.text == after.text && previous?.validIn(old.text) == true &&
                 argument == previous.inserted && argument.isNotEmpty()) {
-                if (!Voice.acceptSuccessfulWrite(previous.inserted, true) && inputEchoOn)
+                if (!Voice.acceptSuccessfulWrite(previous.inserted, true))
                     Speaker.echo(previous.inserted)
             } else if (name == "commitText") Voice.acceptConfirmedCommit(argument)
             return
@@ -113,7 +108,7 @@ object TypingEcho {
         val confirmed = record.inserted
         if (name == "setComposingText") composing[ic] = record
         if (Voice.acceptSuccessfulWrite(confirmed, name == "commitText")) return
-        if (name == "commitText" && inputEchoOn) Speaker.echo(confirmed)
+        if (name == "commitText") Speaker.echo(confirmed)
     }
     private fun matchesReplaced(before: String, start: Int, end: Int, replacement: String, after: String): Boolean {
         if (start < 0 || end < start || end > before.length) return false
@@ -142,7 +137,7 @@ object TypingEcho {
         return Composing(at, actualDelta, after.text)
     }
     fun deleted(ic: InputConnection, before: Snapshot?) {
-        if (!enabled || !deleteEchoOn || before == null || SystemClock.uptimeMillis() < suppressDeleteUntil) return
+        if (!enabled || before == null || SystemClock.uptimeMillis() < suppressDeleteUntil) return
         if (deletion?.session != session || deletion?.connection !== ic) deletion = PendingDelete(session, ic, before)
         main.removeCallbacks(readDeletion)
         main.postDelayed(readDeletion, 55)
@@ -150,7 +145,7 @@ object TypingEcho {
     private val readDeletion = Runnable {
         val pending = deletion ?: return@Runnable
         deletion = null
-        if (!enabled || !deleteEchoOn || pending.session != session || SystemClock.uptimeMillis() < suppressDeleteUntil) return@Runnable
+        if (!enabled || pending.session != session || SystemClock.uptimeMillis() < suppressDeleteUntil) return@Runnable
         val after = snapshot(pending.connection) ?: return@Runnable
         val change = EchoTextChange.between(pending.before.text, after.text)
         if (change.removed.isEmpty() || change.inserted.isNotEmpty()) return@Runnable
@@ -167,6 +162,6 @@ object TypingEcho {
         Speaker.echo(GestureSpeechFormat.deleted(removedLabel, n))
     }
     fun voiceResult(text: String) {
-        if (enabled && InputPrivacy.mayRead() && voiceEchoOn) Speaker.echo(text)
+        if (enabled && InputPrivacy.mayRead()) Speaker.echo(text)
     }
 }

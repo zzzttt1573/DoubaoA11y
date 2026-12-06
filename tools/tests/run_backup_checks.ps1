@@ -29,4 +29,4 @@ if($LASTEXITCODE -ne 0){throw '测试运行库传输失败'}
 # 只运行纯格式校验，不启动 Activity，不读取应用偏好，不安装测试包。
 $result=& $adb -s $Serial shell 'CLASSPATH=/data/local/tmp/doubao-backup-check.jar:/data/local/tmp/doubao-backup-runtime.apk app_process /system/bin BackupFormatCheck'
 $result
-if($LASTEXITCODE -ne 0 -or ($result -join '') -notmatch 'PASS 18 backup format checks'){throw '备份格式检查未全部通过'}
+if($LASTEXITCODE -ne 0 -or ($result -join '') -notmatch 'PASS 23 backup format checks'){throw '备份格式检查未全部通过'}

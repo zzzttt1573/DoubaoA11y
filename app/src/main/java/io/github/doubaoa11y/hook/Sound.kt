@@ -189,7 +189,7 @@ object Sound {
         engine.stop()
     }
 
-    private fun wantUsage(): Int = if (Config.b("ttsA11yStream")) {
+    private fun wantUsage(): Int = if (Config.b("soundA11yStream")) {
         AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY
     } else {
         AudioAttributes.USAGE_MEDIA
@@ -199,7 +199,7 @@ object Sound {
         val bindings = SoundEngine.keys.values.joinToString(",") { key ->
             "${Config.s(key + "Id")}:${Config.i(key)}"
         }
-        return "${Config.b("soundOn")}|${Config.b("ttsA11yStream")}|$bindings"
+        return "${Config.b("soundOn")}|${Config.b("soundA11yStream")}|$bindings"
     }
 
     private fun selectedFor(event: String): String {

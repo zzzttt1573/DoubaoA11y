@@ -19,6 +19,7 @@ object LegacyBackupFormat {
         val values = LinkedHashMap<String, Any>()
         val seen = HashSet<String>()
         val warnings = LinkedHashSet<String>()
+        var legacySoundStream: Boolean? = null
         var icon: Boolean? = null
         for (line in lines.drop(1).filter { it.isNotBlank() }) {
             require(seen.size < 256) { "社区设置条目过多" }
@@ -27,6 +28,7 @@ object LegacyBackupFormat {
                 parts[1].matches(Regex("[A-Za-z][A-Za-z0-9]{0,63}"))) { "社区设置条目格式错误" }
             val (type, original, raw) = parts
             require(seen.add(original)) { "社区设置存在重复条目：$original" }
+            if (original in BackupFormat.retiredSpeechKeys) continue
             if (original == ConfigSpec.EXTRA_CUSTOM_WORDS) {
                 warnings.add("社区解释词使用完整短语，语义与当前词条不同；未导入或转换，保留当前解释词")
                 continue
@@ -39,6 +41,7 @@ object LegacyBackupFormat {
                 continue
             }
             val key = when (original) {
+                "ttsA11yStream" -> "soundA11yStream"
                 "moduleSound" -> "soundOn"
                 "sfxVolume" -> "soundVolume"
                 "toolbarFullscreenSwitch" -> "screenToolbar"
@@ -76,9 +79,14 @@ object LegacyBackupFormat {
                     continue
                 }
             }
+            if (original == "ttsA11yStream") {
+                legacySoundStream = value as Boolean
+                continue
+            }
             require(!values.containsKey(key) || values[key] == value) { "社区设置映射冲突：$original" }
             values[key] = value
         }
+        legacySoundStream?.let { values.putIfAbsent("soundA11yStream", it) }
         return Result(BackupFormat.Data(values, null, icon), warnings.toList())
     }
     private fun unescape(raw: String): String {

@@ -66,16 +66,6 @@ class SettingsProvider : ContentProvider() {
                     putBoolean("saved", ed.commit())
                 }
             }
-            "speak" -> Bundle().apply {
-                val text = extras?.getString("text").orEmpty()
-                require(text.length <= 200_000)
-                val enabled = p.getBoolean("moduleOn", true) && !p.getBoolean("speakByReader", true)
-                putBoolean("accepted", enabled && SpeechEngine.speak(ctx, p, text, extras?.getBoolean("important") == true))
-            }
-            "warmup" -> Bundle().apply {
-                if (p.getBoolean("moduleOn", true) && !p.getBoolean("speakByReader", true)) SpeechEngine.prepare(ctx, p)
-            }
-            "stop" -> Bundle().apply { SpeechEngine.stop() }
             "sound" -> Bundle().apply { putBoolean("accepted", SoundEngine.play(ctx, extras?.getString("event").orEmpty())) }
             "soundManifest" -> Bundle().apply {
                 for (f in SoundEngine.imports(ctx)) {

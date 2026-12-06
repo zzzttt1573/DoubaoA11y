@@ -463,7 +463,7 @@ object Candidates {
         VirtualKeys.scrollCandidateBarTo(hostPositions[n], list[n])
         Sound.play("scroll")
         L.i("候选切换到第${n + 1}个「${list[n]}」")
-        Speaker.speak(CharWords.candidate(list[n]), replaceable = true)
+        Speaker.speak(CharWords.candidate(list[n]))
     }
 
     /** 翻页：让豆包加载更多候选（和手指把候选栏划到最后一样） */
@@ -769,14 +769,14 @@ object Candidates {
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
             L.i("朗读候选「$first」（py=$py）")
-            Speaker.speak(text, replaceable = true)
+            Speaker.speak(text)
         } else {
             main.postAtTime({
                 if (android.os.SystemClock.uptimeMillis() < suppressSpeakUntil) return@postAtTime
                 if (VirtualKeys.movedOnSinceTap()) L.i("已摸到下一个键，不读候选「$first」")
                 else {
                     L.i("朗读候选「$first」（py=$py）")
-                    Speaker.speak(text, replaceable = true)
+                    Speaker.speak(text)
                 }
             }, token, android.os.SystemClock.uptimeMillis())
         }

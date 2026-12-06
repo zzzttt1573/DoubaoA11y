@@ -62,13 +62,12 @@ object ConfigSpec {
      *
      * 设置页、SettingsProvider、hook 侧三处必须用同一个名字：
      * 之前 Provider 用的是 PREFS_NAME，设置页用的是 "settings"，Provider 读到的永远是空的，
-     * 于是每次键盘弹出“同步配置”都把全屏、语音库这些覆盖回默认值——
-     * 表现就是全屏再也不触发、第三方语音库怎么选都不生效。
+     * 于是每次键盘弹出“同步配置”都把全屏等设置覆盖回默认值。
      */
     const val SETTINGS_PREFS = "settings"
 
     /** 设置页里的分组；FIXED 不显示，永远用默认值 */
-    enum class Group { MAIN, LOG, INPUT, KEY_CHANGES, HOLD, FAST, CANDIDATE, STATE, VIBRATE, VOICE, GESTURE, INTERNAL, DEBUG, FIXED }
+    enum class Group { MAIN, LOG, INPUT, KEY_CHANGES, HOLD, FAST, CANDIDATE, STATE, VIBRATE, GESTURE, INTERNAL, DEBUG, FIXED }
 
     const val SHUANGPIN_MS = 0
     const val SHUANGPIN_SOGOU = 1
@@ -100,6 +99,7 @@ object ConfigSpec {
         Item("deleteRightToolbar", "工具栏显示向后删除", false, Group.INTERNAL),
         Item("readEditorToolbar", "工具栏显示朗读编辑框", false, Group.INTERNAL),
         Item("pasteToolbar", "工具栏显示粘贴", false, Group.INTERNAL),
+        Item("soundA11yStream", "音效使用无障碍音量通道", false, Group.STATE),
         Item("soundOn", "启用音效", false, Group.STATE),
         // 首页的总开关：关掉后模块什么都不做，豆包和没装模块一样
         Item("moduleOn", "模块总开关", true, Group.MAIN,
@@ -138,15 +138,6 @@ object ConfigSpec {
             "提示：连续按下删除、左移、右移等按键时只读第一次，避免打断候选词或删除朗读"),
         // 震动
         Item("touchVibrate", "触摸震动", true, Group.VIBRATE),
-        // 播报方式：和原来的“将所有播报内容交给屏幕阅读器”“开启语音”合并成一个开关
-        Item("speakByReader", "使用屏幕阅读器播报", true, Group.VOICE,
-            "提示：关闭后改用下面选择的语音库播报，走独立TTS"),
-        Item("ttsInputEcho", "独立语音库朗读上屏文字", false, Group.VOICE),
-        Item("ttsDeleteEcho", "独立语音库朗读删除结果", false, Group.VOICE),
-        Item("ttsVoiceEcho", "语音输入后朗读上屏文字", false, Group.VOICE),
-        Item("ttsPunctuationNames", "独立语音库逐项朗读标点名称", false, Group.VOICE,
-            "提示：把整段提示中的标点转成中文名称，例如逗号、省略号；读屏自身的标点设置不受影响"),
-        Item("ttsA11yStream", "语音库和音效使用无障碍音量通道", false, Group.VOICE, "提示：打开后语音走无障碍音量，关闭走媒体音量"),
         // 全屏手势（这些只影响全屏输入，半屏输入、标准输入一条都不读）
         Item("fsHaptic", "执行手势时反馈", true, Group.FIXED,
             "提示：每做一个手势震一下，动作做不了时震两下并说明原因"),
@@ -194,7 +185,7 @@ object ConfigSpec {
     /** 多选一的设置项（值是整数），设置页里点一下弹出选择框 */
     class IntItem(val key: String, val label: String, val default: Int, val options: List<Pair<Int, String>>, val group: Group)
 
-    /** 文本设置项（语音库、发音人这类，值是字符串） */
+    /** 文本设置项（如音效名称和编辑选项） */
     class StrItem(val key: String, val label: String, val default: String, val group: Group)
 
 
@@ -568,6 +559,12 @@ object ConfigSpec {
 
     fun migrateInput(prefs: android.content.SharedPreferences) {
         val editor = prefs.edit()
+        if (prefs.contains("ttsA11yStream")) {
+            if (!prefs.contains("soundA11yStream")) {
+                editor.putBoolean("soundA11yStream", prefs.getBoolean("ttsA11yStream", false))
+            }
+            editor.remove("ttsA11yStream")
+        }
         if (prefs.contains("msShuangpin") || prefs.contains("sogouShuangpin")) {
             val ms = prefs.getBoolean("msShuangpin", false)
             val sogou = prefs.getBoolean("sogouShuangpin", false)
@@ -598,9 +595,6 @@ object ConfigSpec {
 
     fun gestureDefault(slot: Int): Int = gestureDefaults[slot] ?: ACT_NONE
 
-/** 语音库扫描、发音人之后：语速、语调、音量都是 50 到 200，100 是语音库默认 */
-    private val percentOptions = (5..20).map { it * 10 to if (it == 10) "语音库默认" else "${it / 10}.${it % 10} 倍" }
-    private val volumeOptions = (0..20).map { it * 5 to "${it * 5}%" }
 
     private val soundChoices = listOf(0 to "按键音", 1 to "边界或失败音", 2 to "手势音", 3 to "双击音", 4 to "翻页音", 5 to "语音开始音")
     val intItems = listOf(
@@ -646,10 +640,6 @@ object ConfigSpec {
         ), Group.GESTURE),
         // 拖动时反复执行的间隔（位移超过阈值且间隔达到此值才触发，手指停住不触发）
         IntItem("fsDragMs", "拖动重复间隔", 300, (1..8).map { it * 100 to "0.$it 秒" }, Group.GESTURE),
-        // 语音库参数
-        IntItem("ttsRate", "语速", 100, percentOptions, Group.VOICE),
-        IntItem("ttsPitch", "语调", 100, percentOptions, Group.VOICE),
-        IntItem("ttsVolume", "音量", 100, volumeOptions, Group.VOICE),
     ) + GESTURE_SLOTS.map { (slot, name) ->
         IntItem(gestureKey(slot), "$name", gestureDefault(slot), ACTIONS, Group.GESTURE)
     }
@@ -657,11 +647,8 @@ object ConfigSpec {
     val intDefaults: Map<String, Int> = intItems.associate { it.key to it.default }
 
     val strItems = listOf(
-        // 空字符串 = 跟随系统默认语音库
         StrItem("soundNames", "音效名称", "{}", Group.INTERNAL),
         StrItem("toolbarCustomOrder", "工具栏自定义顺序", "", Group.INTERNAL),
-        StrItem("ttsEngine", "语音库", "", Group.VOICE),
-        StrItem("ttsVoice", "发音人", "", Group.VOICE),
         // 编辑菜单的完整列表（上下滑切换的顺序），逗号分开的动作编号；空 = 用出厂默认
         StrItem(EDIT_OPTIONS_KEY, "编辑菜单", "", Group.GESTURE),
         // 按句移动的标点（自定义），逗号或换行分开；空 = 用默认（。，；？！.!? 和换行）

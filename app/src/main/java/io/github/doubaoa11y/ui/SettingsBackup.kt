@@ -12,7 +12,6 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import io.github.doubaoa11y.ConfigSpec
 import io.github.doubaoa11y.SettingsProvider
-import io.github.doubaoa11y.SpeechEngine
 import io.github.doubaoa11y.NativeRestoreFiles
 import java.io.Closeable
 import java.io.File
@@ -461,7 +460,6 @@ object SettingsBackup {
                     )
                     moduleApplied = true
                     main.post { a.send(null) }
-                    SpeechEngine.stop()
                 }
 
                 val nativeZip = plan.nativePreview?.tempZip

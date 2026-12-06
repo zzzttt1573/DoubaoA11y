@@ -97,14 +97,14 @@ public final class ZipBackupCheck {
             }
             rejectZip(new ByteArrayInputStream(duplicates));
             InputStream padding = new InputStream() {
-                long left = ZipBackup.MAX_TOTAL;
+                long left = ZipBackup.MAX_UNIFIED_TOTAL;
                 @Override public int read() { if (left-- <= 0) return -1; return 0; }
                 @Override public int read(byte[] bytes, int off, int len) { if (left <= 0) return -1; int n = (int)Math.min(left, len); Arrays.fill(bytes, off, off+n, (byte)0); left-=n; return n; }
             };
             rejectZip(new SequenceInputStream(new ByteArrayInputStream(zip(files("settings.json"))), padding));
 
             LegacyBackupFormat.Result old = legacy("b\tnativeEnter\ttrue\ni\tsfxKey\t3\nb\tmoduleSound\ttrue\ni\tsfxVolume\t70\nb\thideShortcut\ttrue\ns\tcustomWords\t高\\t提高的高\\n\nb\trunLog\ttrue\n");
-            check(Boolean.TRUE.equals(old.getData().getSettings().get("nativeEnter")));
+            check(!old.getData().getSettings().containsKey("nativeEnter"));
             check(Integer.valueOf(3).equals(old.getData().getSettings().get("sfxKey")));
             check(Boolean.TRUE.equals(old.getData().getSettings().get("soundOn")));
             check(Integer.valueOf(70).equals(old.getData().getSettings().get("soundVolume")));
@@ -113,8 +113,22 @@ public final class ZipBackupCheck {
             check(!old.getData().getSettings().containsKey("runLog"));
             check(legacy("i\ttypeMode\t999\n").getData().getSettings().isEmpty());
             check(legacy("s\tsentenceSymbols\ta\\\\b\\n。\n").getData().getSettings().get("sentenceSymbols").equals("a\\b\n。"));
-            rejectLegacy("b\tnativeEnter\tinvalid\n");
-            rejectLegacy("i\tnativeEnter\t1\n");
+            String retired = "b\tspeakByReader\tfalse\nb\tttsInputEcho\ttrue\nb\tttsDeleteEcho\ttrue\n"
+                    + "b\tttsVoiceEcho\ttrue\nb\tttsPunctuationNames\ttrue\ni\tttsRate\t90\ni\tttsPitch\t100\n"
+                    + "i\tttsVolume\t85\ns\tttsEngine\told\ns\tttsVoice\told\n";
+            String prior = "b\tttsA11yStream\ttrue\n";
+            String current = "b\tsoundA11yStream\tfalse\n";
+            for (String channels : new String[] {prior, prior + current, current + prior}) {
+                LegacyBackupFormat.Result migrated = legacy(retired + channels);
+                check(migrated.getWarnings().isEmpty());
+                check(migrated.getData().getSettings().equals(
+                        Collections.singletonMap("soundA11yStream", channels.equals(prior))));
+            }
+            LegacyBackupFormat.Result unknown = legacy("b\tttsUnknown\ttrue\n");
+            check(unknown.getData().getSettings().isEmpty() && unknown.getWarnings().size() == 1);
+            rejectLegacy("b\tttsA11yStream\tinvalid\n");
+            rejectLegacy("b\tsoundOn\tinvalid\n");
+            rejectLegacy("i\tsoundOn\t1\n");
             rejectLegacy("b\tnativeEnter\ttrue\nb\tnativeEnter\tfalse\n");
             rejectLegacy("b\tmoduleSound\ttrue\nb\tsoundOn\tfalse\n");
             rejectLegacy("b\thideShortcut\ttrue\nb\tshowShortcut\ttrue\n");
