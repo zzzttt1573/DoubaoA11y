@@ -126,10 +126,6 @@ object ConfigSpec {
                 "短按、长按和滑动行为以豆包设置为准；模块的回车键停留时间不再生效"),
         // 候选词解释
         Item("charExplain", "字词解释", true, Group.CANDIDATE),
-        Item("candidateNav", "按键切换候选", true, Group.CANDIDATE,
-            "提示：拼音或手写组字有候选时，底行空格左侧按键变为左移、右侧按键变为右移，空格上屏"),
-        Item("candidateNavEnter", "回车键并入右移候选", false, Group.CANDIDATE,
-            "提示：开启后，组字有候选时回车/发送键也变为右移；关闭时保留回车/发送原功能"),
         Item("quietQuickDigits", "快点数字键盘不朗读", true, Group.CANDIDATE,
             "提示：开启后，快速点击数字不再出现一个数字朗读两遍的情况"),
         // 键盘状态提示
@@ -223,6 +219,17 @@ object ConfigSpec {
     const val UPPER_OFF = 0
     const val UPPER_CANDIDATES = 1
     const val UPPER_ON = 2
+
+    const val CAND_NAV_OFF = 0
+    const val CAND_NAV_PUNCT = 1
+    const val CAND_NAV_ALL_NO_ENTER = 2
+    const val CAND_NAV_ALL = 3
+
+    fun legacyCandidateNavMode(navOn: Boolean, enterOn: Boolean): Int = when {
+        !navOn -> CAND_NAV_OFF
+        enterOn -> CAND_NAV_ALL
+        else -> CAND_NAV_ALL_NO_ENTER
+    }
 
     fun upperModeLabel(mode: Int): String = when (mode) {
         UPPER_CANDIDATES -> "仅在有候选字时"
@@ -579,6 +586,12 @@ object ConfigSpec {
             editor.putInt("typeMode", TYPE_LIFT)
             if (!prefs.contains("screenToolbar")) editor.putBoolean("screenToolbar", true)
         }
+        if (!prefs.contains("candidateNavMode") && (prefs.contains("candidateNav") || prefs.contains("candidateNavEnter"))) {
+            val navOn = prefs.getBoolean("candidateNav", true)
+            val enterOn = prefs.getBoolean("candidateNavEnter", false)
+            editor.putInt("candidateNavMode", legacyCandidateNavMode(navOn, enterOn))
+        }
+        editor.remove("candidateNav").remove("candidateNavEnter")
         if (prefs.getInt("fsDragMs", 300) == 150) editor.putInt("fsDragMs", 200)
         editor.apply()
     }
@@ -612,6 +625,12 @@ object ConfigSpec {
             listOf(60, 80, 100, 120, 150, 180).map { it to "$it 毫秒" }, Group.CANDIDATE),
         IntItem("explainMaxLen", "逐字解释字数", 0, listOf(
             0 to "全部", 1 to "1 个字", 2 to "2 个字", 3 to "3 个字", 4 to "4 个字", 5 to "5 个字",
+        ), Group.CANDIDATE),
+        IntItem("candidateNavMode", "按键切换候选", CAND_NAV_ALL_NO_ENTER, listOf(
+            CAND_NAV_OFF to "关闭",
+            CAND_NAV_PUNCT to "空格左右侧逗号句号",
+            CAND_NAV_ALL_NO_ENTER to "空格左右侧所有按键（除了回车键）",
+            CAND_NAV_ALL to "空格左右侧所有按键",
         ), Group.CANDIDATE),
         IntItem("vibrateStrength", "震动强度", 2, listOf(1 to "轻", 2 to "中", 3 to "强"), Group.VIBRATE),
         IntItem("upperGestureMode", "上半屏手势", UPPER_OFF, listOf(

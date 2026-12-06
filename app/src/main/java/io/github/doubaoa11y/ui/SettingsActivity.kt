@@ -174,8 +174,7 @@ class SettingsActivity : Activity() {
                 addKeys(root, "numPadSwap")
             }
             CANDIDATE -> {
-                addKeys(root, "charExplain", "explainMaxLen", "candidateNav", "candidateNavEnter")
-                root.addView(note("提示：如果26键找不到右侧的右移，请在豆包输入法app内调整键盘布局，或开启“回车键并入右移候选”"))
+                addKeys(root, "charExplain", "explainMaxLen", "candidateNavMode")
                 addKeys(root, "quietQuickDigits", "digitSpeakDelayMs", "suppressRepeatKeySpeak")
                 root.addView(heading(titleOf(WORDS)))
                 root.addView(entry(WORDS))

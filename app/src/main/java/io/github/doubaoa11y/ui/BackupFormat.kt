@@ -48,7 +48,8 @@ object BackupFormat {
                     if (!raw.has("upperOperation") && !raw.has("upperGestureMode")) out["upperGestureMode"] = ConfigSpec.UPPER_ON
                 }
                 key == "fsDragMs" && value == 150 -> out[key] = 200
-                key == "msShuangpin" || key == "sogouShuangpin" -> require(value is Boolean) { "开关格式错误：$key" }
+                key == "msShuangpin" || key == "sogouShuangpin" || key == "candidateNav" || key == "candidateNavEnter" ->
+                    require(value is Boolean) { "开关格式错误：$key" }
                 key in booleanKeys -> { require(value is Boolean) { "开关格式错误：$key" }; out[key] = value }
                 ConfigSpec.intDefaults.containsKey(key) -> {
                     val item = ConfigSpec.intItems.first { it.key == key }
@@ -73,6 +74,11 @@ object BackupFormat {
             val sogou = raw.optBoolean("sogouShuangpin")
             if ("shuangpinRemap" !in out) out["shuangpinRemap"] = ms || sogou
             if ("shuangpinScheme" !in out) out["shuangpinScheme"] = ConfigSpec.legacyShuangpinScheme(ms, sogou)
+        }
+        if ((raw.has("candidateNav") || raw.has("candidateNavEnter")) && "candidateNavMode" !in out) {
+            val navOn = if (raw.has("candidateNav")) raw.optBoolean("candidateNav") else true
+            val enterOn = raw.optBoolean("candidateNavEnter")
+            out["candidateNavMode"] = ConfigSpec.legacyCandidateNavMode(navOn, enterOn)
         }
         val words = if (root.has("customWords")) root.get("customWords").also {
             require(it is String && it.length <= 200000) { "自定义解释词格式错误或过长" }

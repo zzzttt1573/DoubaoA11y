@@ -270,7 +270,14 @@ object Candidates {
         if (engineTyping() == false) clearSession("拼音栏已空")
     }
 
-    private val navOn: Boolean get() = VirtualKeys.enabled && Config.b("candidateNav") && composing && !isEnglishBoard()
+    private val navMode: Int
+        get() = Config.i("candidateNavMode").coerceIn(
+            io.github.doubaoa11y.ConfigSpec.CAND_NAV_OFF,
+            io.github.doubaoa11y.ConfigSpec.CAND_NAV_ALL,
+        )
+
+    private val navOn: Boolean
+        get() = VirtualKeys.enabled && navMode != io.github.doubaoa11y.ConfigSpec.CAND_NAV_OFF && composing && !isEnglishBoard()
 
     private val ENTER_NAMES = setOf(
         "回车", "换行", "发送", "搜索", "完成", "下一项", "前往",
@@ -279,11 +286,12 @@ object Candidates {
 
     /**
      * 有候选时哪些键用来左移、右移候选（英文键盘除外，英文键盘空格两侧保持原生功能）：
-     * - 优先按当前键盘键位表定位空格键，将与空格同一底行的左侧所有按键映射为左移，右侧按键映射为右移；
+     * - CAND_NAV_OFF：关闭；
+     * - CAND_NAV_PUNCT：仅底行空格左侧逗号为左移、右侧句号为右移；
+     * - CAND_NAV_ALL_NO_ENTER：底行空格左侧所有按键为左移，右侧按键为右移（排除回车/发送/确定等最右下角动作键）；
+     * - CAND_NAV_ALL：底行空格左右侧所有按键（含回车/动作键）；
      * - 排除竖排符号栏（inColumn）与横排分类栏（inRow）；
-     * - 回车/发送/确定等底行最右下角动作键由 candidateNavEnter 开关决定是否并入右移
-     *   （打拼音时豆包会把右下角键动态改为“确定”或应用自定义的动作标签，因此按“最右下角位置 + 名称”双重判定）；
-     * - 若无法定位空格键，则降级回退到旧的按名称映射（全键逗号/句号，九键 123/中英）。
+     * - 若无法定位空格键，则降级回退到按名称映射（全键逗号/句号，九键 123/中英）。
      * 返回 -1 左移，1 右移，0 不是这些键。
      */
     private fun navDir(k: Key, keys: List<Key> = emptyList()): Int {
@@ -291,7 +299,10 @@ object Candidates {
         if (k.inColumn || k.inRow) return 0
         val m = k.mainName()
         if (m == "空格") return 0
-        val allowEnter = Config.b("candidateNavEnter")
+        val mode = navMode
+        val punctOnly = mode == io.github.doubaoa11y.ConfigSpec.CAND_NAV_PUNCT
+        val allowEnter = mode == io.github.doubaoa11y.ConfigSpec.CAND_NAV_ALL
+        if (punctOnly && m != "逗号" && m != "句号") return 0
         if (!allowEnter && m in ENTER_NAMES) return 0
 
         if (keys.isNotEmpty()) {
@@ -305,8 +316,9 @@ object Candidates {
                 }
                 if (sameBottomRow(k)) {
                     val cx = k.rect.centerX()
-                    if (cx < space.rect.left) return -1
+                    if (cx < space.rect.left) return if (!punctOnly || m == "逗号") -1 else 0
                     if (cx > space.rect.right) {
+                        if (punctOnly) return if (m == "句号") 1 else 0
                         if (!allowEnter) {
                             val rightmost = keys
                                 .filter { sameBottomRow(it) && it.rect.centerX() > space.rect.right }
@@ -321,7 +333,7 @@ object Candidates {
         }
 
         // 兜底：拿不到空格键位置时按原有键名映射
-        if (KeyboardState.boardName == "九键拼音") {
+        if (!punctOnly && KeyboardState.boardName == "九键拼音") {
             if (m == "123") return -1
             if (m == "中" || k.speakable() == "英文键盘") return 1
             return 0
