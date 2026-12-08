@@ -13,6 +13,11 @@ object BackupFormat {
     private val bools get() = ConfigSpec.items.filter {
         it.group !in setOf(ConfigSpec.Group.LOG, ConfigSpec.Group.DEBUG, ConfigSpec.Group.FIXED)
     }
+    internal val retiredSpeechKeys = setOf(
+        "speakByReader", "ttsInputEcho", "ttsDeleteEcho", "ttsVoiceEcho", "ttsPunctuationNames",
+        "ttsRate", "ttsPitch", "ttsVolume", "ttsEngine", "ttsVoice",
+    )
+
     data class Data(val settings: Map<String, Any>, val words: String?, val showLauncher: Boolean?)
 
     fun encode(settings: Map<String, Any>, words: String, showLauncher: Boolean): ByteArray {
@@ -34,8 +39,13 @@ object BackupFormat {
         val raw = root.getJSONObject("settings")
         val out = LinkedHashMap<String, Any>()
         val booleanKeys = bools.map { it.key }.toSet()
-        for (key in raw.keys()) {
-            val value = raw.get(key)
+        for (original in raw.keys()) {
+            if (original in retiredSpeechKeys) continue
+            val key = if (original == "ttsA11yStream") {
+                if (raw.has("soundA11yStream")) continue
+                "soundA11yStream"
+            } else original
+            val value = raw.get(original)
             when {
                 key in setOf("nativeEnter", "readerDirectControl", "fsHaptic", "fsCandidateFirst", "fsSpeakAction", "fsSpeakChar") -> require(value is Boolean)
                 key == "upperOperation" -> {

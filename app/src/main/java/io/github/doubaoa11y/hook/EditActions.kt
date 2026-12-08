@@ -107,7 +107,7 @@ object EditActions {
 
     /**
      * 把动作结果播报对齐到目标编辑框的 onUpdateSelection 之后再发声：
-     * - 天坦全屏屏蔽已生效或独立 TTS 模式：不依赖读屏事件顺序，立即播报；
+     * - 天坦全屏屏蔽已生效：不依赖读屏事件顺序，立即播报；
      * - 其他读屏（解说/保益/点明等）的读屏播报模式：等待 onUpdateSelection 到达后再延迟
      *   [afterSelMs] 毫秒发 HOVER_ENTER，在读屏刚开口念 8192/16 的瞬间将其打断覆盖；
      *   若目标 App 不回调则由 [fallbackMs] 兜底。
@@ -500,9 +500,6 @@ object EditActions {
         }
         lastSelStart = absTarget
         lastSelEnd = absTarget
-        // 光标一动，应用自己会发“选区变了”，读屏立刻把那个字念出来；
-        // 走语音库播报时先把读屏压一下，免得同一个字念两遍
-        Speaker.hushReader()
         // 始终朗读光标前面的字符，汉字带单字解释（如“好，好坏的好”）；光标移到全文最开头时前面无字，报“已到开头”
         val seg = charBeforeCaret(s.text, target)
         speakCharMove(seg)
@@ -543,7 +540,6 @@ object EditActions {
                 }
                 lastSelStart = newPos
                 lastSelEnd = newPos
-                Speaker.hushReader()
                 val seg = if (newPos <= 0) CaretChar("已到开头", null, atStart = true)
                 else charBeforeCaret(before, prev)
                 speakCharMove(seg)
@@ -563,7 +559,6 @@ object EditActions {
                 }
                 lastSelStart = newPos
                 lastSelEnd = newPos
-                Speaker.hushReader()
                 val unit = after.substring(0, next)
                 val explain = cursorExplanation(unit, Config.b("fsCursorExplainWord"), Config.b("fsCursorExplainLetter"))
                 val full = if (explain != null) "${spokenUnit(unit)}，$explain" else spokenUnit(unit)
@@ -649,7 +644,7 @@ object EditActions {
 
     /**
      * 移动光标后的单字朗读：
-     * - 独立 TTS / 天坦全屏屏蔽：读屏不念 8192，模块完整念“好，好坏的好”（首步 0ms 立即播报，120ms 内连滑 50ms 合并）；
+     * - 天坦全屏屏蔽：读屏不念 8192，模块完整念“好，好坏的好”（首步 0ms 立即播报，120ms 内连滑 50ms 合并）；
      * - 其他读屏（解说/保益/点明/TalkBack）走读屏播报时：
      *   1. 移到全文最开头（atStart）：读屏静默，由模块补报“已到开头”；
      *   2. 极速连滑（<=150ms）：读屏会因去抖/位差 >1 静默，停手 180ms 后由模块完整补念“好，好坏的好”；
@@ -952,7 +947,7 @@ object EditActions {
      * - 活动端 = 模块维护的 activeEnd（未选中时等于 anchor），用 BreakIterator / 句段边界步进；
      * - 调用 setSelection(anchor, newActive) 保留选区方向语义，并由 onUpdateSelection 驱动结果确认；
      * - 屏幕阅读器播报模式下不发 HOVER_ENTER("共 N 个字") 打断读屏的 8192 选区朗读；
-     * - 独立 TTS 模式下按 SelectionDelta 只播报本次新增/取消的增量片段。
+     * - 天坦全屏屏蔽时按 SelectionDelta 只播报本次新增/取消的增量片段。
      */
     private fun extendSelection(ic: InputConnection, s: Snapshot, dir: Int, unit: Unit = Unit.CHAR) {
         cancelPendingExtend()
@@ -1020,7 +1015,6 @@ object EditActions {
         selectGuardUntil = now + 260L
         // 保留固定端在前、活动端在后的方向语义；即使部分编辑框会规范化成 lo..hi，本地仍以 anchor/activeEnd 为准
         ic.setSelection(a, newActive)
-        Speaker.hushReader()
         activeEnd = newActive
         // 优先等待 onUpdateSelection 立即确认；若编辑框不回调或把 setSelection 吃成移动光标，
         // 80ms 后降级为方向键带 Shift 扩选
@@ -1071,7 +1065,7 @@ object EditActions {
     /**
      * 方案 A 下的扩选/缩选朗读：
      * - 解说/保益/点明（读屏播报且未静音 8192）：让读屏直接念 8192，模块不发 HOVER_ENTER 抢话，零延迟、零冲突；
-     * - 天坦全屏屏蔽生效或独立 TTS：立刻 0ms 播报增量（先念字再念“已选中/已取消”）。
+     * - 天坦全屏屏蔽生效：立刻 0ms 播报增量（先念字再念“已选中/已取消”）。
      */
     private fun finishExtendSelection(
         ext: PendingExtend,
@@ -1376,7 +1370,6 @@ object EditActions {
         send(code)
         speechGate.markSkipNext(SystemClock.uptimeMillis())
         scheduleAfterSelection(if (start) "行首" else "行尾")
-        main.postDelayed({ readLine(quiet = true) }, 80)
     }
 
     // ---------------- 句 ----------------
@@ -1412,7 +1405,6 @@ object EditActions {
         }
         ic.setSelection(s.offset + p, s.offset + p)
         // 念“移动到的这一句”本身；走读屏播报时对齐到 onUpdateSelection 之后，防止被 8192 反掐
-        Speaker.hushReader()
         val sentence = segmentAt(t, p, para = false)
         // 空句（连续标点、只有换行）不念“上一句/下一句”这种方向名——用户明确说这类提示是多余的，
         // 只会和真正要听的内容抢话。有内容就念完整内容
@@ -1444,7 +1436,6 @@ object EditActions {
             return
         }
         ic.setSelection(s.offset + p, s.offset + p)
-        Speaker.hushReader()
         val para = segmentAt(s.text, p, para = true)
         val msg = if (para.isNotEmpty()) para else "空行"
         val d = if (kotlin.math.abs(p - caret) <= 1) cancelSelectionDelayMs() else selectionDelayMs()
@@ -1469,7 +1460,6 @@ object EditActions {
         ic.setSelection(target, target)
         speechGate.markSkipNext(SystemClock.uptimeMillis())
         scheduleAfterSelection(if (toStart) "已到开头" else "已到结尾")
-        main.postDelayed({ readLine(quiet = true) }, 80)
     }
 
     /** 选择模式下跳到整篇开头/末尾：保持固定端 anchor 不动，把中间全部文本选中 */
@@ -1523,7 +1513,6 @@ object EditActions {
 
         selectGuardUntil = now + 260L
         ic.setSelection(a, newActive)
-        Speaker.hushReader()
         activeEnd = newActive
         watchExtendResult(
             if (toStart) "选到开头" else "选到末尾",
@@ -1540,19 +1529,13 @@ object EditActions {
 
     // ---------------- 朗读 ----------------
 
-    fun readLine() = readLine(quiet = false)
-
-    private fun readLine(quiet: Boolean) {
-        // 自动跟读（跳首尾之后）只在独立 TTS 下追加；屏幕阅读器播报走 HOVER_ENTER 覆盖式，避免 80ms 后掐断“行首/已到开头”
-        if (quiet && Config.b("speakByReader")) return
+    fun readLine() {
         val ic = ic() ?: return
         val s = snapshot(ic) ?: run {
-            if (!quiet) {
-                ownFeedback = true
-                Sound.play("boundary")
-                Speaker.unmute()
-                Speaker.speak("无法读取当前输入框")
-            }
+            ownFeedback = true
+            Sound.play("boundary")
+            Speaker.unmute()
+            Speaker.speak("无法读取当前输入框")
             return
         }
         val caret = s.indexOf(s.caret)
@@ -1562,7 +1545,7 @@ object EditActions {
         while (b < s.text.length && s.text[b] != '\n') b++
         val line = s.text.substring(a, b).trim()
         if (line.isEmpty()) {
-            if (!quiet) Speaker.speak("空行")
+            Speaker.speak("空行")
             return
         }
         Speaker.speak(line)
@@ -1849,7 +1832,6 @@ object EditActions {
             val changed = before != null && after != null && after != before
             if (changed) {
                 Speaker.speak("已撤销")
-                postEdit(ic, generation, 90) { readLine(quiet = true) }
                 EditOptions.invalidate()
                 return@postEdit
             }
@@ -1861,7 +1843,6 @@ object EditActions {
                     val changed2 = after2 != null && after2 != before
                     if (changed2) {
                         Speaker.speak("已撤销")
-                        postEdit(ic, generation, 90) { readLine(quiet = true) }
                         EditOptions.invalidate()
                     } else {
                         Speaker.speak("没有可撤销的内容")
@@ -1869,7 +1850,6 @@ object EditActions {
                 }
             } else if (ctxOk || before == null) {
                 Speaker.speak("已撤销")
-                postEdit(ic, generation, 90) { readLine(quiet = true) }
                 EditOptions.invalidate()
             } else {
                 Speaker.speak("这个输入框不支持撤销")

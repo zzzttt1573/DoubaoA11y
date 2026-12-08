@@ -26,7 +26,7 @@ public final class BackupFormatCheck {
         values.put("typeMode", 2);
         values.put("quietQuickDigits", false);
         values.put("digitSpeakDelayMs", 150);
-        values.put("ttsVolume", 85);
+        values.put("soundA11yStream", true);
         values.put("editOptions", "47,13,16");
         byte[] bytes = BackupFormat.INSTANCE.encode(values, "高\t提高\n", false);
         BackupFormat.Data result = BackupFormat.INSTANCE.parse(bytes);
@@ -41,6 +41,18 @@ public final class BackupFormatCheck {
         BackupFormat.Data partial = parse(file("{}", ""));
         check(partial.getSettings().isEmpty() && partial.getWords() == null && partial.getShowLauncher() == null);
         check(BackupFormat.INSTANCE.exportableBooleans().stream().noneMatch(i -> i.getKey().equals("runLog") || i.getKey().equals("logText") || i.getKey().equals("forceEnable")));
+        String retired = "{\"speakByReader\":false,\"ttsInputEcho\":true,\"ttsDeleteEcho\":true,"
+                + "\"ttsVoiceEcho\":true,\"ttsPunctuationNames\":true,\"ttsRate\":90,\"ttsPitch\":100,"
+                + "\"ttsVolume\":85,\"ttsEngine\":\"old\",\"ttsVoice\":\"old\",";
+        check(parse(file(retired + "\"ttsA11yStream\":true}", "")).getSettings()
+                .equals(java.util.Collections.singletonMap("soundA11yStream", true)));
+        for (String pair : new String[] {"\"ttsA11yStream\":true,\"soundA11yStream\":false",
+                "\"soundA11yStream\":false,\"ttsA11yStream\":true"}) {
+            check(parse(file("{" + pair + "}", "")).getSettings()
+                    .equals(java.util.Collections.singletonMap("soundA11yStream", false)));
+        }
+        reject(file("{\"ttsUnknown\":true}", ""));
+        reject(file("{\"ttsA11yStream\":1}", ""));
         reject(file("{\"nativeEnter\":\"true\"}", ""));
         reject(file("{\"typeMode\":999}", ""));
         reject(file("{\"typeMode\":1.0}", ""));

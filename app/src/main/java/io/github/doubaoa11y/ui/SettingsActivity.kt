@@ -34,7 +34,6 @@ class SettingsActivity : Activity() {
         const val INPUT = "input"
         const val CANDIDATE = "candidate"
         const val STATE = "state"
-        const val VOICE = "voice"
         const val SOUND = "sound"
         const val SOUND_IMPORT = "sound_import"
         const val GESTURE = "gesture"
@@ -83,7 +82,7 @@ class SettingsActivity : Activity() {
         autoOffLog()
         AppStorage.ensureDirsIfPermitted(this)
         pad = (16 * resources.displayMetrics.density).toInt()
-        page = intent.getStringExtra(EXTRA_PAGE) ?: HOME
+        page = intent.getStringExtra(EXTRA_PAGE)?.takeUnless { it == "voice" } ?: HOME
         if (page == HOME) {
             runCatching { if (!Shortcut.shown(this)) Shortcut.setShown(this, true) }
         }
@@ -133,7 +132,6 @@ class SettingsActivity : Activity() {
         INPUT -> "输入方式"
         CANDIDATE -> "候选与朗读"
         STATE -> "提示与震动"
-        VOICE -> "语音播报"
         SOUND -> "自定义音效"
         SOUND_IMPORT -> "导入音频"
         GESTURE -> "上半屏手势"
@@ -206,7 +204,6 @@ class SettingsActivity : Activity() {
                 addGroup(root, Group.VIBRATE)
                 root.addView(note("提示：豆包原生震动与声音请在豆包输入法app内调整"))
             }
-            VOICE -> VoicePage.fill(this, root)
             SOUND -> SoundPage.manage(this, root)
             SOUND_IMPORT -> SoundPage.fillImportList(this, root)
             GESTURE -> GesturePage.fill(this, root)
@@ -247,7 +244,7 @@ class SettingsActivity : Activity() {
         root.addView(progress)
         root.addView(button("检查更新") { Updater.check(this, progress) })
         root.addView(heading("设置"))
-        for (p in listOf(INPUT, GESTURE, CANDIDATE, VOICE, STATE, BACKUP, SPONSOR, ADVANCED)) root.addView(entry(p))
+        for (p in listOf(INPUT, GESTURE, CANDIDATE, STATE, BACKUP, SPONSOR, ADVANCED)) root.addView(entry(p))
 
         root.addView(heading("关于"))
         root.addView(info("作者：$AUTHOR"))
@@ -357,7 +354,6 @@ class SettingsActivity : Activity() {
                     for (item in ConfigSpec.intItems) e.remove(item.key)
                     for (item in ConfigSpec.strItems) if (item.key != "soundNames") e.remove(item.key)
                     e.apply()
-                    io.github.doubaoa11y.SpeechEngine.stop()
                     build()
                     send(ConfigSpec.CMD_RESET)
                     Toast.makeText(this, "已恢复默认", Toast.LENGTH_SHORT).show()
@@ -465,9 +461,7 @@ class SettingsActivity : Activity() {
             if (item.key == "runLog" && checked) e.putLong(LOG_SINCE, System.currentTimeMillis())
             e.apply()
             onChange?.invoke(checked)
-            if ((item.key == "speakByReader" && checked) || (item.key == "moduleOn" && !checked)) io.github.doubaoa11y.SpeechEngine.stop()
             send(null)
-            if (item.key == "speakByReader") rebuild()
         }
     }
 
@@ -577,7 +571,6 @@ class SettingsActivity : Activity() {
 
     fun rebuild() = build()
     fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-    fun switchOf(item: ConfigSpec.Item) = switch(item)
     fun addKeysNoHint(root: LinearLayout, vararg keys: String) = addKeys(root, *keys)
     fun editOptions(): List<Int> = ConfigSpec.parseEditOptions(prefs.getString(ConfigSpec.EDIT_OPTIONS_KEY, ""))
     fun saveEditOptions(ids: List<Int>) {

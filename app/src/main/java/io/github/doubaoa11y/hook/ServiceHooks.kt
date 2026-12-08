@@ -99,7 +99,6 @@ object ServiceHooks {
             if (FullscreenMode.wanted) {
                 EditActions.onWindowShown()
             }
-            Speaker.prepareTts()
             ViewA11yHooks.service?.window?.window?.decorView?.let { StretchPanel.watch(it) }
             if (A11yState.recording && KeyboardViewHooks.isEmpty()) KeyboardViewHooks.requestFullRedraw("键盘显示时键位表为空")
         }))
@@ -491,7 +490,7 @@ object ServiceHooks {
         Sound.onConfigChanged()
         Haptic.refresh()
         if (!FullscreenMode.wanted) EditOptions.reset()
-        if (!A11yState.moduleOn || Config.b("speakByReader")) Speaker.stop()
+        Speaker.stop()
         if (cmd == ConfigSpec.CMD_DUMP) {
             L.forceUntil = android.os.SystemClock.uptimeMillis() + 3000
             KeyboardViewHooks.dumpAll("手动输出")

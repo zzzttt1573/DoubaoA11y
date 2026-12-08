@@ -24,7 +24,6 @@
         <package android:name="com.bjbyhd.voiceback" />
         <package android:name="com.bjbyhd.screenreader" />
         <package android:name="com.dianming.phoneapp" />
-        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
         <intent><action android:name="tatans.intent.action.IME_SERVICE" /></intent>
         <intent><action android:name="com.nirenr.talkman.ACTION_INPUTMETHOD_SHOW" /></intent>
         <intent><action android:name="com.dianming.phoneapp.SpeakServiceForApp" /></intent>

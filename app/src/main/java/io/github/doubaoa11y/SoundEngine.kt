@@ -76,7 +76,7 @@ object SoundEngine {
 
     fun wantUsage(c: Context): Int {
         val prefs = c.getSharedPreferences(ConfigSpec.SETTINGS_PREFS, Context.MODE_PRIVATE)
-        return if (prefs.getBoolean("ttsA11yStream", false)) {
+        return if (prefs.getBoolean("soundA11yStream", false)) {
             AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY
         } else {
             AudioAttributes.USAGE_MEDIA

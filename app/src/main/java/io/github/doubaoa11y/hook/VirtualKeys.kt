@@ -376,7 +376,7 @@ object VirtualKeys {
             now - lastSpokenKeyAt in 0L..REPEAT_SILENT_WINDOW_MS
         lastSpokenKeyName = name
         lastSpokenKeyAt = now
-        if (!suppress) Speaker.speak(name, replaceable = true)
+        if (!suppress) Speaker.speak(name)
     }
 
     /** 仅在数字键盘上互换返回与小数点的读法和点击目标。 */
@@ -528,8 +528,7 @@ object VirtualKeys {
         if (first && KeyboardState.boardName == "数字键盘" && t.name.length == 1 && t.name[0] in '0'..'9' &&
             t.key?.mainName() == t.name && Config.b("quietQuickDigits") &&
             Config.i("typeMode") == io.github.doubaoa11y.ConfigSpec.TYPE_LIFT &&
-            InputPrivacy.mayRead() && !InputPrivacy.isCurrentPassword() &&
-            (Config.b("speakByReader") || Config.b("ttsInputEcho") || TatansBridge.readerEventsSuppressed)) {
+            InputPrivacy.mayRead() && !InputPrivacy.isCurrentPassword()) {
             pendingDigit = Runnable {
                 pendingDigit = null
                 ServiceHooks.guarded("VirtualKeys.digitSpeech") {

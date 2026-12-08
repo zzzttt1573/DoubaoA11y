@@ -37,14 +37,7 @@ object SoundPage {
 
     fun fill(a: SettingsActivity, root: LinearLayout) {
         SoundEngine.prewarm(a)
-        a.addKeys(root, "soundOn", "soundVolume")
-        root.addView(a.switchOf(ConfigSpec.items.first { it.key == "ttsA11yStream" }))
-        val streamDesc = if (a.prefs.getBoolean("ttsA11yStream", false)) {
-            "当前音效通道：无障碍音量（与内置语音共用）"
-        } else {
-            "当前音效通道：媒体音量"
-        }
-        root.addView(a.note(streamDesc))
+        a.addKeys(root, "soundOn", "soundVolume", "soundA11yStream")
         root.addView(a.heading("每种操作使用的声音"))
         for ((event, key) in SoundEngine.keys) {
             val title = ConfigSpec.intItems.first { it.key == key }.label
