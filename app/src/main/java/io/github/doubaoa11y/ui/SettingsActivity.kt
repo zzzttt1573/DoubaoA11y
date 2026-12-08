@@ -210,7 +210,6 @@ class SettingsActivity : Activity() {
                 root.addView(remap, matchWidth())
                 root.addView(scheme, matchWidth())
                 root.addView(note(ConfigSpec.SHUANGPIN_HINT))
-                addKeys(root, "numPadSwap")
             }
             CANDIDATE -> {
                 addKeys(root, "charExplain", "explainMaxLen", "candidateNavMode")

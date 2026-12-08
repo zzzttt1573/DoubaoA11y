@@ -15,7 +15,7 @@ object BackupFormat {
     }
     internal val retiredSpeechKeys = setOf(
         "speakByReader", "ttsInputEcho", "ttsDeleteEcho", "ttsVoiceEcho", "ttsPunctuationNames",
-        "ttsRate", "ttsPitch", "ttsVolume", "ttsEngine", "ttsVoice",
+        "ttsRate", "ttsPitch", "ttsVolume", "ttsEngine", "ttsVoice", "numPadSwap",
     )
 
     data class Data(val settings: Map<String, Any>, val words: String?, val showLauncher: Boolean?)

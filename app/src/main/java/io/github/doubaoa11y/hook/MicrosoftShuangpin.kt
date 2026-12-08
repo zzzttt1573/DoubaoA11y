@@ -105,17 +105,24 @@ object MicrosoftShuangpin {
         alignAfterDelete = false
     }
 
-    /** 判断按键是否是 z 键左侧的分号/分词键 */
-    private fun isLeftOfZ(k: Key, keys: List<Key>): Boolean {
+    /** 判断按键是否是分号/分词键（优先按名称直接匹配，纯图标键再兜底检查 z 左侧位置） */
+    private fun isSemicolonKey(k: Key, keys: List<Key>): Boolean {
         val name = k.mainName().trim()
-        if (name.isNotEmpty() && name !in SEMICOLON_NAMES) return false
+        if (name in SEMICOLON_NAMES) return true
+        if (name.isNotEmpty()) return false
         if (keys.isEmpty()) return false
         val zKey = keys.firstOrNull { it.mainName().equals("z", ignoreCase = true) && !it.inColumn && !it.inRow }
             ?: return false
-        // 与 z 同行且紧邻 z 左侧
         val overlapY = minOf(k.rect.bottom, zKey.rect.bottom) - maxOf(k.rect.top, zKey.rect.top)
         val minH = minOf(k.rect.height(), zKey.rect.height())
-        return minH > 0 && overlapY * 2 >= minH && (zKey.rect.left - k.rect.right) in -zKey.rect.width() / 8..zKey.rect.width() / 3
+        return minH > 0 && overlapY * 2 >= minH && (zKey.rect.left - k.rect.right) in -zKey.rect.width() / 4..zKey.rect.width()
+    }
+
+    /** 微软双拼开启时，摸到分词/分号键读作“分词，ing”方便识别 */
+    fun displayName(k: Key, keys: List<Key>): String? {
+        if (currentMode() != Mode.MS) return null
+        if (!isSemicolonKey(k, keys)) return null
+        return "分词，ing"
     }
 
     /**
@@ -133,8 +140,8 @@ object MicrosoftShuangpin {
         val name = k.mainName().trim()
         val ch = if (name.length == 1 && name[0].lowercaseChar() in 'a'..'z') name[0].lowercaseChar() else null
 
-        // 1. 仅微软双拼：韵母位按 z 左侧分号/分词键 -> ing -> 自然码 y（搜狗双拼 ing 本身就是 y，无需映射）
-        if (mode == Mode.MS && expectFinal && !pendingZeroO && ch == null && isLeftOfZ(k, keys)) {
+        // 1. 仅微软双拼：韵母位按分号/分词键 -> ing -> 自然码 y（搜狗双拼 ing 本身就是 y，无需映射）
+        if (mode == Mode.MS && expectFinal && !pendingZeroO && ch == null && isSemicolonKey(k, keys)) {
             expectFinal = false
             lastInitial = '\u0000'
             L.i("$tag：韵母「;」→ 自然码「y」")

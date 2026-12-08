@@ -9,8 +9,8 @@ package io.github.doubaoa11y
  */
 object ConfigSpec {
     /** 模块自己的版本（build.gradle.kts 从这里读） */
-    const val MODULE_VERSION_CODE = 58
-    const val MODULE_VERSION_NAME = "3.3.1"
+    const val MODULE_VERSION_CODE = 59
+    const val MODULE_VERSION_NAME = "3.3.2"
 
     const val TARGET_PACKAGE = "com.bytedance.android.doubaoime"
     /** 已适配的豆包版本：版本号 -> 版本名 */
@@ -112,8 +112,6 @@ object ConfigSpec {
         Item("logText", "日志包含输入的文字", false, Group.LOG,
             "提示：默认把打的字和语音识别的文字换成星号。排查语音、候选的问题时，作者可能会请你打开"),
         Item("shuangpinRemap", "双拼键位更改", false, Group.KEY_CHANGES),
-        Item("numPadSwap", "数字键盘返回与小数点换位", false, Group.KEY_CHANGES,
-            "开启后，小数点在 0 左侧，返回键在 0 右侧。"),
         // 延迟调整
         Item("symbolScroll", "符号区域停留翻页", true, Group.HOLD),
         // 快速输入（触摸直接到键盘时）

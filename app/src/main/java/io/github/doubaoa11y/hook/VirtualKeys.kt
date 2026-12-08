@@ -379,17 +379,8 @@ object VirtualKeys {
         if (!suppress) Speaker.speak(name)
     }
 
-    /** 仅在数字键盘上互换返回与小数点的读法和点击目标。 */
-    private fun swappedNumberKey(k: Key, keys: List<Key>): Key? {
-        if (!Config.b("numPadSwap") || KeyboardState.boardName != "数字键盘") return null
-        val name = k.mainName()
-        val other = when (name) { "点" -> "返回"; "返回" -> "点"; else -> return null }
-        if (keys.count { it.mainName() == name } != 1) return null
-        return keys.singleOrNull { it.mainName() == other }
-    }
-
     private fun keyDisplayName(k: Key, keys: List<Key>): String =
-        Candidates.navName(k, keys) ?: swappedNumberKey(k, keys)?.mainName() ?: k.speakable()
+        Candidates.navName(k, keys) ?: MicrosoftShuangpin.displayName(k, keys) ?: k.speakable()
 
     private fun speakKey(v: View, s: State, id: Int) {
         val k = s.keys.getOrNull(id) ?: return
@@ -1395,11 +1386,6 @@ object VirtualKeys {
             if (keyResult == Candidates.CommitResult.COMPLETED) Sound.play("double")
             return
         }
-        swappedNumberKey(k, keys)?.let { target ->
-            if (target.mainName() == "返回") Candidates.reset("数字键盘返回")
-            press(v, target, 5)
-            return
-        }
         // 删除键：有联想词（无拼音）时短按直接清空联想；有拼音时保留逐个删拼音；无候选时恢复原样删字
         if (name == "删除") {
             if (Candidates.isAssociative) {
@@ -1447,13 +1433,14 @@ object VirtualKeys {
                     pressImmediately(v, k1)
                     pendingPair = Runnable {
                         if (valid()) {
-                            val target = KeyboardViewHooks.tableOf(v)?.keys()?.singleOrNull {
+                            val target = KeyboardViewHooks.tableOf(v)?.keys()?.firstOrNull {
                                 it.mainName().equals(sp.second, true) && !it.inColumn && !it.inRow
-                            }
-                            if (target != null) { Candidates.markTyping(); pressImmediately(v, target) }
+                            } ?: k2
+                            Candidates.markTyping()
+                            pressImmediately(v, target)
                         }
                     }
-                    main.postDelayed(pairRunner, 12)
+                    main.postDelayed(pairRunner, 25)
                     return
                 }
             }

@@ -49,7 +49,8 @@ object KeyboardState {
     fun nameOf(type: String?, kbd: Int?): String {
         // 双拼的编号和全键拼音一样是 0，要看类型名（sp_input_xiaohe 等，按方案不同）。
         // 只在编号是 0 时才按双拼：数字框里编号是 5（数字键盘），类型名却仍是双拼方案
-        if (type != null && type.startsWith("sp_") && (kbd == null || kbd == 0)) return "双拼键盘"
+        val lowerType = type?.lowercase().orEmpty()
+        if ((lowerType.startsWith("sp_") || "shuangpin" in lowerType || "double_spell" in lowerType) && (kbd == null || kbd == 0)) return "双拼键盘"
         return kbd?.let { kbdNames[it] } ?: type?.let { typeNames[it] } ?: ("键盘 " + (type ?: kbd ?: "未知"))
     }
 
