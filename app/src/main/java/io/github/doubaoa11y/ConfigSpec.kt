@@ -94,15 +94,15 @@ object ConfigSpec {
     )
 
     val items = listOf(
-        Item("screenToolbar", "工具栏显示上半屏手势", false, Group.INTERNAL),
+        Item("screenToolbar", "工具栏显示上半屏手势", true, Group.INTERNAL),
         Item("editToolbar", "工具栏显示编辑模式", false, Group.INTERNAL),
-        Item("clearToolbar", "工具栏显示清空编辑框", false, Group.INTERNAL),
-        Item("undoToolbar", "工具栏显示撤销", false, Group.INTERNAL),
+        Item("clearToolbar", "工具栏显示清空编辑框", true, Group.INTERNAL),
+        Item("undoToolbar", "工具栏显示撤销", true, Group.INTERNAL),
         Item("deleteRightToolbar", "工具栏显示向后删除", false, Group.INTERNAL),
         Item("readEditorToolbar", "工具栏显示朗读编辑框", false, Group.INTERNAL),
         Item("pasteToolbar", "工具栏显示粘贴", false, Group.INTERNAL),
-        Item("soundA11yStream", "音效使用无障碍音量通道", false, Group.STATE),
-        Item("soundOn", "启用音效", false, Group.STATE),
+        Item("soundA11yStream", "音效使用无障碍音量通道", true, Group.STATE),
+        Item("soundOn", "启用音效", true, Group.STATE),
         // 首页的总开关：关掉后模块什么都不做，豆包和没装模块一样
         Item("moduleOn", "模块总开关", true, Group.MAIN,
             "提示：这是整个模块的总开关，关闭后豆包输入法恢复官方原版方式，请谨慎关闭！"),
@@ -581,26 +581,26 @@ object ConfigSpec {
         G_SINGLE_DOWN to ACT_NEXT_OPTION,
         G_SINGLE_LEFT to ACT_PREV_CHAR,
         G_SINGLE_RIGHT to ACT_NEXT_CHAR,
-        G_DOUBLE_SINGLE_TAP to ACT_NONE,
-        G_DOUBLE_TAP to ACT_VOICE,
-        G_DOUBLE_LEFT to ACT_NONE,
-        G_DOUBLE_RIGHT to ACT_NONE,
-        G_DOUBLE_UP to ACT_NONE,
-        G_DOUBLE_DOWN to ACT_NONE,
-        G_DRAG_LEFT to ACT_NONE,
-        G_DRAG_RIGHT to ACT_NONE,
-        G_DRAG_UP to ACT_NONE,
-        G_DRAG_DOWN to ACT_NONE,
+        G_DOUBLE_SINGLE_TAP to ACT_VOICE,
+        G_DOUBLE_TAP to ACT_SMART_ORGANIZE,
+        G_DOUBLE_LEFT to ACT_PREV_SENTENCE,
+        G_DOUBLE_RIGHT to ACT_NEXT_SENTENCE,
+        G_DOUBLE_UP to ACT_PREV_CLIPBOARD,
+        G_DOUBLE_DOWN to ACT_NEXT_CLIPBOARD,
+        G_DRAG_LEFT to ACT_PREV_CHAR,
+        G_DRAG_RIGHT to ACT_NEXT_CHAR,
+        G_DRAG_UP to ACT_PREV_OPTION,
+        G_DRAG_DOWN to ACT_NEXT_OPTION,
         G_DRAG2_LEFT to ACT_NONE,
         G_DRAG2_RIGHT to ACT_NONE,
         G_DRAG2_UP to ACT_NONE,
         G_DRAG2_DOWN to ACT_NONE,
-        G_CAND_TAP to ACT_NONE,
-        G_CAND_DOUBLE_TAP to ACT_COMMIT,
+        G_CAND_TAP to ACT_DELETE_LEFT,
+        G_CAND_DOUBLE_TAP to ACT_TOGGLE_SINGLE_CANDIDATE,
         G_CAND_LEFT to ACT_PREV_CANDIDATE,
         G_CAND_RIGHT to ACT_NEXT_CANDIDATE,
         G_CAND_UP to ACT_CLEAR_CANDIDATE,
-        G_CAND_DOWN to ACT_TOGGLE_SINGLE_CANDIDATE,
+        G_CAND_DOWN to ACT_COMMIT,
         G_CAND_DRAG_LEFT to ACT_PREV_CANDIDATE,
         G_CAND_DRAG_RIGHT to ACT_NEXT_CANDIDATE,
         G_CAND_DRAG_UP to ACT_NONE,
@@ -712,10 +712,10 @@ object ConfigSpec {
         IntItem("typeMode", "输入方式", TYPE_LIFT, listOf(
             TYPE_LIFT to "抬手输入", TYPE_DOUBLE_TAP to "标准输入",
         ), Group.INPUT),
-        IntItem("deleteHoldMs", "删除键停留时间", 1500, holdOptions, Group.HOLD),
+        IntItem("deleteHoldMs", "删除键停留时间", 1000, holdOptions, Group.HOLD),
         IntItem("spaceHoldMs", "空格键停留时间", 1000, holdOptions, Group.HOLD),
         IntItem("enterHoldMs", "回车键停留时间", 1000, holdOptions, Group.HOLD),
-        IntItem("symbolScrollMs", "符号翻页停留时间", 800, holdOptions, Group.HOLD),
+        IntItem("symbolScrollMs", "符号翻页停留时间", 1500, holdOptions, Group.HOLD),
         IntItem("digitSpeakDelayMs", "朗读延迟", 100,
             listOf(60, 80, 100, 120, 150, 180).map { it to "$it 毫秒" }, Group.CANDIDATE),
         IntItem("explainMaxLen", "逐字解释字数", 0, listOf(
@@ -727,8 +727,8 @@ object ConfigSpec {
             CAND_NAV_ALL_NO_ENTER to "空格左右侧所有按键（除了回车键）",
             CAND_NAV_ALL to "空格左右侧所有按键",
         ), Group.CANDIDATE),
-        IntItem("vibrateStrength", "震动强度", 2, listOf(1 to "轻", 2 to "中", 3 to "强"), Group.VIBRATE),
-        IntItem("upperGestureMode", "上半屏模式", UPPER_CANDIDATES, listOf(
+        IntItem("vibrateStrength", "震动强度", 1, listOf(1 to "轻", 2 to "中", 3 to "强"), Group.VIBRATE),
+        IntItem("upperGestureMode", "上半屏模式", UPPER_ON, listOf(
             UPPER_CANDIDATES to upperModeLabel(UPPER_CANDIDATES),
             UPPER_ON to upperModeLabel(UPPER_ON),
         ), Group.GESTURE),
@@ -749,12 +749,15 @@ object ConfigSpec {
 
     val strItems = listOf(
         StrItem("soundNames", "音效名称", "{}", Group.INTERNAL),
-        StrItem("toolbarCustomOrder", "工具栏自定义顺序", "", Group.INTERNAL),
+        StrItem("toolbarCustomOrder", "工具栏自定义顺序", "btn_toolbar_clipboard,btn_a11y_upper_gesture,btn_a11y_clear_text,btn_a11y_undo,btn_hide", Group.INTERNAL),
         // 编辑菜单的完整列表（上下滑切换的顺序），逗号分开的动作编号；空 = 用出厂默认
         StrItem(EDIT_OPTIONS_KEY, "编辑菜单", "", Group.GESTURE),
         // 按句移动的标点（自定义），逗号或换行分开；空 = 用默认（。，；？！.!? 和换行）
         StrItem("sentenceSymbols", "按句移动光标", "", Group.GESTURE),
-    ) + intItems.filter { it.key.startsWith("sfx") }.map { StrItem(it.key + "Id", it.label, "", Group.INTERNAL) }
+    ) + intItems.filter { it.key.startsWith("sfx") }.map {
+        val defaultId = if (it.key == "sfxScroll") "builtin.key" else ""
+        StrItem(it.key + "Id", it.label, defaultId, Group.INTERNAL)
+    }
 
     val strDefaults: Map<String, String> = strItems.associate { it.key to it.default }
 }
