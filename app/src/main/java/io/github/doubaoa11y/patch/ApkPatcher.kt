@@ -84,7 +84,9 @@ object ApkPatcher {
         NOT_INSTALLED,
         ORIGINAL,
         LOCAL_INTEGRATED,
-        OTHER_PATCHED
+        EXTERNAL_INTEGRATED,
+        MANAGER,
+        UNKNOWN
     }
 
     data class DoubaoStatus(
@@ -97,7 +99,8 @@ object ApkPatcher {
         val embeddedModuleVersion: Int = -1,
         val embeddedModuleMatchesCurrent: Boolean = false,
         val sourceIdentity: String = "",
-        val signedByLocalKey: Boolean = false
+        val signedByLocalKey: Boolean = false,
+        val failure: String = ""
     )
 
     data class PreparedOutput(
@@ -170,8 +173,24 @@ object ApkPatcher {
 
     /** 探测手机上当前豆包输入法的安装与修补状态 */
     fun inspect(context: Context): DoubaoStatus {
-        val pkgInfo = getDoubaoPackageInfo(context) ?: return DoubaoStatus(PatchKind.NOT_INSTALLED)
-        val appInfo = pkgInfo.applicationInfo ?: return DoubaoStatus(PatchKind.NOT_INSTALLED)
+        val pkgInfo = try {
+            getDoubaoPackageInfo(context)
+        } catch (_: PackageManager.NameNotFoundException) {
+            return DoubaoStatus(PatchKind.NOT_INSTALLED)
+        } catch (t: Throwable) {
+            return unknown(t)
+        }
+        return try {
+            inspectInstalled(context, pkgInfo)
+        } catch (t: Throwable) {
+            unknown(t)
+        }
+    }
+
+    fun unknown(t: Throwable) = DoubaoStatus(PatchKind.UNKNOWN, failure = t.message ?: t.javaClass.simpleName)
+
+    private fun inspectInstalled(context: Context, pkgInfo: PackageInfo): DoubaoStatus {
+        val appInfo = checkNotNull(pkgInfo.applicationInfo) { "无法读取豆包应用信息" }
         val vCode = if (Build.VERSION.SDK_INT >= 28) pkgInfo.longVersionCode else {
             @Suppress("DEPRECATION")
             pkgInfo.versionCode.toLong()
@@ -181,44 +200,35 @@ object ApkPatcher {
         val baseApk = File(appInfo.sourceDir)
         val splitApks = appInfo.splitSourceDirs?.map { File(it) } ?: emptyList()
 
-        val localKey = LocalKeystore.loadIfExists(context)
-        val installedSha256 = getInstalledCertSha256(pkgInfo)
-        val signedByLocal = localKey != null && installedSha256 != null &&
-            localKey.certSha256.contentEquals(installedSha256)
-
-        var hasLspatchConfig = false
-        var useManager = true
+        val signers = if (Build.VERSION.SDK_INT >= 28) pkgInfo.signingInfo?.apkContentsSigners
+            else @Suppress("DEPRECATION") pkgInfo.signatures
+        check(!signers.isNullOrEmpty()) { "无法读取豆包签名指纹" }
+        val installedSha256 = LocalKeystore.sha256(signers.first().toByteArray())
+        var signedByLocal = false
         var embeddedVer = -1
         var embeddedMatches = false
-        val currentFp = computeDexFingerprint(File(context.applicationInfo.sourceDir))
-        if (baseApk.isFile) {
-            try {
-                ZipFile(baseApk).use { zf ->
-                    val cfgEntry = zf.getEntry(CONFIG_PATH)
-                    if (cfgEntry != null) {
-                        hasLspatchConfig = true
-                        val cfgText = zf.getInputStream(cfgEntry).bufferedReader().use { it.readText() }
-                        val j = JSONObject(cfgText)
-                        useManager = j.optBoolean("useManager", false)
-                    }
-                    val modEntry = zf.getEntry("$MODULE_DIR_PATH${context.packageName}.apk")
-                    if (modEntry != null) {
-                        val probe = probeEmbeddedModule(zf, modEntry)
-                        embeddedVer = probe.first
-                        val embeddedFp = probe.second
-                        embeddedMatches = currentFp != null && embeddedFp != null &&
-                            currentFp == embeddedFp &&
-                            (embeddedVer == -1 || embeddedVer == ConfigSpec.MODULE_VERSION_CODE)
-                    }
-                }
-            } catch (_: Throwable) {
+        val kind = ZipFile(baseApk).use { zf ->
+            val config = zf.getEntry(CONFIG_PATH)
+            if (config == null) {
+                check(zf.getEntry("AndroidManifest.xml") != null) { "无法识别豆包安装包" }
+                check(zf.getEntry(LOADER_DEX_PATH) == null && zf.getEntry(ORIGIN_APK_PATH) == null &&
+                    !(Build.VERSION.SDK_INT >= 28 && appInfo.appComponentFactory == PROXY_FACTORY)) { "缺少 LSPatch 配置" }
+                return@use PatchKind.ORIGINAL
             }
-        }
+            val json = zf.getInputStream(config).bufferedReader().use { JSONObject(it.readText()) }
+            val manager = json.opt("useManager") as? Boolean ?: error("无法读取 LSPatch 配置中的 useManager")
+            if (manager) return@use PatchKind.MANAGER
 
-        val kind = when {
-            !hasLspatchConfig -> PatchKind.ORIGINAL
-            signedByLocal && !useManager -> PatchKind.LOCAL_INTEGRATED
-            else -> PatchKind.OTHER_PATCHED
+            val localKey = LocalKeystore.loadIfExists(context)
+            signedByLocal = signers.size == 1 && localKey?.certSha256?.contentEquals(installedSha256) == true
+            val module = checkNotNull(zf.getEntry("$MODULE_DIR_PATH${context.packageName}.apk")) {
+                "无法定位内嵌无障碍模块以核对指纹"
+            }
+            val currentFp = checkNotNull(computeDexFingerprint(File(context.applicationInfo.sourceDir))) { "无法读取当前模块指纹" }
+            val (version, embeddedFp) = probeEmbeddedModule(zf, module)
+            embeddedVer = version
+            embeddedMatches = currentFp.equals(embeddedFp, ignoreCase = true) && (version == -1 || version == ConfigSpec.MODULE_VERSION_CODE)
+            if (signedByLocal) PatchKind.LOCAL_INTEGRATED else PatchKind.EXTERNAL_INTEGRATED
         }
 
         return DoubaoStatus(
@@ -234,7 +244,7 @@ object ApkPatcher {
                 put("package", pkgInfo.packageName)
                 put("version", vCode)
                 put("updated", pkgInfo.lastUpdateTime)
-                put("certificate", installedSha256?.let { Base64.encodeToString(it, Base64.NO_WRAP) })
+                put("certificate", Base64.encodeToString(installedSha256, Base64.NO_WRAP))
                 put("files", org.json.JSONArray((listOf(baseApk) + splitApks).map {
                     listOf(it.absolutePath, it.length(), it.lastModified()).joinToString("|")
                 }))
@@ -256,17 +266,20 @@ object ApkPatcher {
             error("当前手机系统版本过低，不支持免 Root 一键注入")
         }
         val st = inspect(context)
-        val baseApk = st.baseApk ?: error("未检测到已安装的豆包输入法")
-        if (!baseApk.isFile || !baseApk.canRead()) {
-            error("无法读取豆包输入法安装包")
+        when (st.kind) {
+            PatchKind.UNKNOWN -> error("检测失败：${st.failure}，请重新检测")
+            PatchKind.NOT_INSTALLED -> error("未安装豆包输入法")
+            PatchKind.EXTERNAL_INTEGRATED, PatchKind.MANAGER -> error("当前豆包由外部工具管理，无法用本机密钥覆盖安装")
+            PatchKind.ORIGINAL, PatchKind.LOCAL_INTEGRATED -> Unit
         }
-        if (st.kind == PatchKind.OTHER_PATCHED) {
-            error("当前豆包已被其他方式修补，请先卸载后从应用商店安装官方版豆包输入法，再进行一键修补")
-        }
+        val baseApk = checkNotNull(st.baseApk)
+        check(baseApk.isFile && baseApk.canRead()) { "无法读取豆包输入法安装包" }
 
         checkHostAbi(context, listOf(baseApk) + st.splitApks)
         onProgress("正在准备本机签名密钥…")
-        val material = LocalKeystore.loadOrCreate(context)
+        val material = if (st.kind == PatchKind.LOCAL_INTEGRATED) {
+            checkNotNull(LocalKeystore.loadIfExists(context)) { "本机签名密钥已缺失，请重新检测" }
+        } else LocalKeystore.loadOrCreate(context)
 
         val outDir = File(outputDir(context), java.util.UUID.randomUUID().toString())
         check(outDir.mkdirs()) { "无法创建修补目录" }
@@ -649,7 +662,7 @@ object ApkPatcher {
     private fun checkHostAbi(context: Context, apks: List<File>) {
         try {
             val device = Build.SUPPORTED_ABIS.toList()
-            val nativeDir = getDoubaoPackageInfo(context)?.applicationInfo?.nativeLibraryDir
+            val nativeDir = getDoubaoPackageInfo(context).applicationInfo?.nativeLibraryDir
             val installedAbi = when (nativeDir?.let { File(it).name }) {
                 "arm64" -> "arm64-v8a"
                 "arm" -> "armeabi-v7a"
@@ -819,35 +832,10 @@ object ApkPatcher {
         }
     }
 
-    private fun getDoubaoPackageInfo(context: Context): PackageInfo? {
-        return try {
-            val pm = context.packageManager
-            if (Build.VERSION.SDK_INT >= 28) {
-                pm.getPackageInfo(ConfigSpec.TARGET_PACKAGE, PackageManager.GET_SIGNING_CERTIFICATES)
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getPackageInfo(ConfigSpec.TARGET_PACKAGE, PackageManager.GET_SIGNATURES)
-            }
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
-    private fun getInstalledCertDer(pkgInfo: PackageInfo?): ByteArray? {
-        if (pkgInfo == null) return null
-        return if (Build.VERSION.SDK_INT >= 28) {
-            val si = pkgInfo.signingInfo ?: return null
-            val sig = if (si.hasMultipleSigners()) si.apkContentsSigners?.firstOrNull() else si.signingCertificateHistory?.lastOrNull()
-            sig?.toByteArray()
-        } else {
-            @Suppress("DEPRECATION")
-            pkgInfo.signatures?.firstOrNull()?.toByteArray()
-        }
-    }
-
-    private fun getInstalledCertSha256(pkgInfo: PackageInfo?): ByteArray? {
-        val der = getInstalledCertDer(pkgInfo) ?: return null
-        return LocalKeystore.sha256(der)
+    private fun getDoubaoPackageInfo(context: Context): PackageInfo {
+        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES
+            else @Suppress("DEPRECATION") PackageManager.GET_SIGNATURES
+        return context.packageManager.getPackageInfo(ConfigSpec.TARGET_PACKAGE, flags)
     }
 
     /** 计算 APK 中所有顶层 classes*.dex 的组合 SHA-256 指纹，用于精准判断是否为同一模块构建 */
@@ -888,27 +876,25 @@ object ApkPatcher {
     }
 
     /** 从豆包内嵌的模块 APK 中读取写入的版本号与 DEX 指纹 */
-    private fun probeEmbeddedModule(outerZip: ZipFile, modEntry: ZipEntry): Pair<Int, String?> {
-        return try {
-            val tmp = File.createTempFile("mod_probe_", ".apk")
-            try {
-                outerZip.getInputStream(modEntry).use { input ->
-                    tmp.outputStream().use { input.copyTo(it) }
-                }
-                ZipFile(tmp).use { inner ->
-                    val ver = inner.getEntry(EMBEDDED_VER_ENTRY)?.let { ve ->
-                        inner.getInputStream(ve).bufferedReader().use { it.readText().trim().toIntOrNull() }
-                    } ?: -1
-                    val fp = inner.getEntry(EMBEDDED_FP_ENTRY)?.let { fe ->
-                        inner.getInputStream(fe).bufferedReader().use { it.readText().trim() }.ifEmpty { null }
-                    } ?: computeDexFingerprint(inner)
-                    ver to fp
-                }
-            } finally {
-                tmp.delete()
+    private fun probeEmbeddedModule(outerZip: ZipFile, modEntry: ZipEntry): Pair<Int, String> {
+        val tmp = File.createTempFile("mod_probe_", ".apk")
+        try {
+            outerZip.getInputStream(modEntry).use { input ->
+                tmp.outputStream().use { input.copyTo(it) }
             }
-        } catch (_: Throwable) {
-            -1 to null
+            return ZipFile(tmp).use { inner ->
+                val version = inner.getEntry(EMBEDDED_VER_ENTRY)?.let { entry ->
+                    inner.getInputStream(entry).bufferedReader().use { it.readText().trim().toInt() }
+                } ?: -1
+                val fingerprint = inner.getEntry(EMBEDDED_FP_ENTRY)?.let { entry ->
+                    inner.getInputStream(entry).bufferedReader().use { it.readText().trim() }.also {
+                        check(it.matches(Regex("[0-9a-fA-F]{64}"))) { "内嵌模块指纹格式错误" }
+                    }
+                } ?: checkNotNull(computeDexFingerprint(inner)) { "无法读取内嵌模块指纹" }
+                version to fingerprint
+            }
+        } finally {
+            tmp.delete()
         }
     }
 

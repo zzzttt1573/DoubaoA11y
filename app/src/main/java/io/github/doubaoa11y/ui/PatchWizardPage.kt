@@ -25,6 +25,8 @@ import java.util.WeakHashMap
  * 直接热替换已修补豆包中的内嵌模块并用同一本机密钥重签名，可覆盖安装、不丢词库。
  */
 object PatchWizardPage {
+    private const val BACKUP_HINT = "提示：卸载会清除豆包输入法的本地数据。如需保留模块设置，请先到本软件的“备份与恢复”里备份。"
+
     private val main = Handler(Looper.getMainLooper())
 
     private class Holder(
@@ -45,8 +47,8 @@ object PatchWizardPage {
     fun fill(act: SettingsActivity, root: LinearLayout) {
         root.addView(
             act.note(
-                "本功能在你的手机本地为官方豆包输入法嵌入无障碍模块，无需安装额外的 LSPatch 管理器，" +
-                    "也无需“获取应用列表”权限或后台保活。已使用 LSPosed（Root）的用户无需使用此功能。"
+                "这里可以帮你把无障碍功能直接装进官方豆包输入法里，不用 Root，也不用另外装 LSPatch。" +
+                    "如果你已经用 LSPosed（Root），就不需要使用这里。"
             )
         )
 
@@ -99,22 +101,45 @@ object PatchWizardPage {
             }
             main.post {
                 if (!live(h)) return@post
-                h.probing = false
                 val speak = h.announceResult
                 h.announceResult = false
-                result.onSuccess { (st, prepared) -> render(h, st, prepared, speak) }
-                    .onFailure {
-                        setSummary(h, "检测失败：${it.message}", speak)
-                        h.primary.isEnabled = true
-                        setPrimary(h, "重新检测") { refresh(act, true) }
+                result.onSuccess { (st, prepared) ->
+                    // 只沿用同一安装快照的旧进程回执。覆盖安装后 sourceIdentity 会改变。
+                    val source = act.intent.getStringExtra(SettingsActivity.STALE_RUNTIME_SOURCE)
+                    if (st.kind == ApkPatcher.PatchKind.LOCAL_INTEGRATED && st.embeddedModuleMatchesCurrent) {
+                        act.queryStatus { receipt ->
+                            if (!live(h)) return@queryStatus
+                            h.probing = false
+                            val checked = HomeStatusPolicy.decide(st, receipt.forPolicy(), act.prefs.getBoolean("moduleOn", true))
+                            if (checked.action == HomeStatusPolicy.Action.RETRY) {
+                                setSummary(h, checked.text, speak)
+                                h.primary.isEnabled = true
+                                setPrimary(h, "重新检测") { refresh(act, true) }
+                            } else {
+                                val stale = checked.staleRuntimeSource != null ||
+                                    (source == st.sourceIdentity && receipt.kind == HomeStatusPolicy.ReceiptKind.NO_REPLY)
+                                if (stale) act.intent.putExtra(SettingsActivity.STALE_RUNTIME_SOURCE, st.sourceIdentity)
+                                else act.intent.removeExtra(SettingsActivity.STALE_RUNTIME_SOURCE)
+                                render(h, st, prepared, speak, stale)
+                            }
+                        }
+                    } else {
+                        h.probing = false
+                        render(h, st, prepared, speak)
                     }
+                }.onFailure {
+                    h.probing = false
+                    setSummary(h, "检测失败：${it.message ?: it.javaClass.simpleName}", speak)
+                    h.primary.isEnabled = true
+                    setPrimary(h, "重新检测") { refresh(act, true) }
+                }
             }
         }.start()
     }
 
     private fun live(h: Holder) = !h.act.isFinishing && !h.act.isDestroyed && holders[h.act] === h
 
-    private fun render(h: Holder, st: ApkPatcher.DoubaoStatus, prepared: ApkPatcher.PreparedOutput?, announce: Boolean) {
+    private fun render(h: Holder, st: ApkPatcher.DoubaoStatus, prepared: ApkPatcher.PreparedOutput?, announce: Boolean, runtimeMismatch: Boolean = false) {
         val act = h.act
         val canInstall = DoubaoInstaller.canInstall(act)
         h.secondaryBox.removeAllViews()
@@ -127,16 +152,22 @@ object PatchWizardPage {
                 embeddedModuleMatchesCurrent = st.embeddedModuleMatchesCurrent,
                 hasPrepared = prepared != null,
                 preparedIsHotUpdate = prepared?.isHotUpdate == true,
-                preparedSingleApk = prepared?.singleApk == true
+                preparedSingleApk = prepared?.singleApk == true,
+                runtimeMismatch = runtimeMismatch
             )
         )
 
         when (decision.stage) {
+            PatchWizardPolicy.Stage.RETRY -> {
+                setSummary(h, "暂时无法检测豆包输入法状态（${st.failure}），请点下方重新检测。", announce)
+                setPrimary(h, "重新检测") { refresh(act, true) }
+            }
+
             PatchWizardPolicy.Stage.NEED_INSTALL_PERMISSION -> {
                 setSummary(
                     h,
-                    "准备步骤：需要先允许“豆包输入法无障碍”安装应用，才能把修补好的豆包输入法装回手机。\n\n" +
-                        "请点击下方按钮打开开关，然后按返回回到本页。",
+                    "第一步：需要先允许“豆包输入法无障碍”安装应用，才能把打包好的豆包输入法装回手机。\n\n" +
+                        "请点下方按钮打开允许开关，然后返回这一页。",
                     announce
                 )
                 setPrimary(h, "去开启“安装未知应用”权限") {
@@ -149,9 +180,9 @@ object PatchWizardPage {
                 val p = prepared!!
                 setSummary(
                     h,
-                    "原版豆包输入法已卸载。\n" +
-                        "修补版豆包（${p.doubaoVersionName}，含无障碍模块 ${ConfigSpec.MODULE_VERSION_NAME}）已就绪，" +
-                        "请点击下方按钮安装。",
+                    "原来的豆包输入法已卸载。\n" +
+                        "打包好的豆包输入法（${p.doubaoVersionName}，已含无障碍模块 ${ConfigSpec.MODULE_VERSION_NAME}）已准备好，" +
+                        "点击下方按钮即可安装。",
                     announce
                 )
                 setPrimary(h, "安装修补版豆包输入法") {
@@ -176,9 +207,9 @@ object PatchWizardPage {
             PatchWizardPolicy.Stage.NEED_OFFICIAL_DOUBAO -> {
                 setSummary(
                     h,
-                    "未检测到豆包输入法。\n\n" +
-                        "请先从应用商店安装官方版豆包输入法（推荐适配版本：${ConfigSpec.SUPPORTED_NAMES}），" +
-                        "装好后回到本页即可一键修补。",
+                    "手机里还没有安装豆包输入法。\n\n" +
+                        "请先去应用商店安装官方版豆包输入法（推荐版本：${ConfigSpec.SUPPORTED_NAMES}），" +
+                        "装好后回到这里点刷新即可。",
                     announce
                 )
                 setPrimary(h, "我已安装豆包，刷新状态") {
@@ -187,26 +218,21 @@ object PatchWizardPage {
             }
 
             PatchWizardPolicy.Stage.OTHER_PATCHED_UNINSTALL -> {
-                setSummary(
-                    h,
-                    "检测到当前豆包输入法（${st.versionName}）已通过外部 LSPatch 或其他方式修补。\n\n" +
-                        "如果你原本就在使用外部 LSPatch 管理器且正常，可以继续沿用，无需在此重装。\n" +
-                        "如果想改用本应用的免管理器内置模式，请先卸载当前豆包，再从应用商店安装官方版豆包输入法后回到本页。",
-                    announce
-                )
-                setPrimary(h, "卸载当前豆包输入法") {
-                    DoubaoInstaller.requestUninstallDoubao(act)
-                }
-                addSecondary(h, "刷新状态") { refresh(act, announce = true) }
+                val mode = if (st.kind == ApkPatcher.PatchKind.MANAGER) "LSPatch 管理器"
+                    else "其他修补工具（或本机签名已变）"
+                setSummary(h, "当前豆包输入法是通过$mode 安装的，无法直接一键更新。\n" +
+                    "建议用原来的工具更新；如果想改用本软件的一键注入，请先卸载当前豆包，再去应用商店装回官方版，然后回到这一页。\n$BACKUP_HINT", announce)
+                setPrimary(h, "刷新状态") { refresh(act, announce = true) }
+                addSecondary(h, "卸载当前豆包输入法") { DoubaoInstaller.requestUninstallDoubao(act) }
             }
 
             PatchWizardPolicy.Stage.UNINSTALL_ORIGINAL_FOR_PREPARED -> {
                 val p = prepared!!
                 setSummary(
                     h,
-                    "修补版豆包（${p.doubaoVersionName}）已经生成完成。\n\n" +
-                        "因为安装包签名已变，需要先卸载原版豆包输入法，卸完返回本页即可安装修补版。\n" +
-                        "提示：卸载会清除豆包本地词库和登录状态，如需保留请先在豆包里开启云同步。",
+                    "新版豆包输入法（${p.doubaoVersionName}）已经打包好了！\n\n" +
+                        "因为换了新安装包，需要先卸载原来的官方豆包输入法，卸完回到这一页就能直接安装新版。\n" +
+                        BACKUP_HINT,
                     announce
                 )
                 setPrimary(h, "卸载原版豆包输入法") {
@@ -236,17 +262,17 @@ object PatchWizardPage {
 
             PatchWizardPolicy.Stage.GENERATE_PATCH -> {
                 val verNote = if (st.supported) {
-                    "已检测到官方版豆包输入法 ${st.versionName}（已适配）。"
+                    "已找到官方版豆包输入法 ${st.versionName}（已适配）。"
                 } else {
-                    "已检测到官方版豆包输入法 ${st.versionName}（注意：当前仅验证了 ${ConfigSpec.SUPPORTED_NAMES}，其他版本部分功能可能失效）。"
+                    "已找到官方版豆包输入法 ${st.versionName}（提示：目前仅测试过 ${ConfigSpec.SUPPORTED_NAMES}，其他版本可能有部分功能不好用）。"
                 }
                 val splitNote = if (st.splitApks.isNotEmpty()) {
-                    "\n检测到分包安装（共 ${st.splitApks.size + 1} 个包），向导会自动一并签名处理。"
+                    "\n检测到多包安装（共 ${st.splitApks.size + 1} 个文件），会自动一并处理。"
                 } else ""
                 setSummary(
                     h,
                     "$verNote$splitNote\n\n" +
-                        "点击下方按钮，在手机本地生成嵌入了无障碍模块的修补安装包（耗时约 10 到 20 秒）。",
+                        "点击下方按钮，开始在手机里打包（大约需要 10 到 20 秒）。",
                     announce
                 )
                 setPrimary(h, "一键生成修补安装包") {
@@ -259,8 +285,8 @@ object PatchWizardPage {
                 val preparedHot = prepared!!
                 setSummary(
                     h,
-                    "新版无障碍模块（${ConfigSpec.MODULE_VERSION_NAME}）已准备就绪。\n" +
-                        "点击下方按钮即可直接覆盖安装豆包输入法，无需卸载、不丢词库。",
+                    "新版豆包输入法（已含无障碍模块 ${ConfigSpec.MODULE_VERSION_NAME}）已准备好。\n" +
+                        "点击下方按钮即可直接覆盖安装，不用卸载，词库和设置不会丢。",
                     announce
                 )
                 setPrimary(h, "覆盖安装新版豆包输入法") {
@@ -282,10 +308,11 @@ object PatchWizardPage {
             }
 
             PatchWizardPolicy.Stage.GENERATE_HOT_UPDATE -> {
+                val reason = if (runtimeMismatch) "豆包输入法里还在运行旧版模块，需要重新同步一次。"
+                    else "豆包输入法（${st.versionName}）里的无障碍模块不是最新版（当前为 ${ConfigSpec.MODULE_VERSION_NAME}）。"
                 setSummary(
                     h,
-                    "检测到豆包输入法（${st.versionName}）里集成的模块与当前安装的模块（${ConfigSpec.MODULE_VERSION_NAME}）不一致。\n\n" +
-                        "点击下方按钮可一键同步当前模块并覆盖安装，无需卸载豆包、不丢词库和登录状态。",
+                    "$reason\n\n点击下方按钮即可直接覆盖升级，不用卸载豆包，本地词库和设置都会保留。",
                     announce
                 )
                 setPrimary(h, "一键同步新版模块到豆包") {
@@ -298,8 +325,8 @@ object PatchWizardPage {
                 if (decision.shouldClearStalePrepared && prepared != null) ApkPatcher.clearPrepared(act, prepared)
                 setSummary(
                     h,
-                    "配置完成：豆包输入法（${st.versionName}）已嵌入最新版无障碍模块（${ConfigSpec.MODULE_VERSION_NAME}）。\n\n" +
-                        "如果是刚装好，请先在系统输入法设置里启用豆包输入法并设为默认，然后弹出一次键盘即可使用。",
+                    "豆包输入法（${st.versionName}）已经装好最新版无障碍模块（${ConfigSpec.MODULE_VERSION_NAME}）。\n\n" +
+                        "如果是刚装好，请先去系统输入法设置里开启豆包并设为默认，然后随便找个输入框弹一次键盘就可以用了。",
                     announce
                 )
                 setPrimary(h, "打开系统输入法设置（启用豆包）") {

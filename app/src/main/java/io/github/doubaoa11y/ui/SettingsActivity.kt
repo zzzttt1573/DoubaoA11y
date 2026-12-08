@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import io.github.doubaoa11y.patch.ApkPatcher
 import io.github.doubaoa11y.SettingsProvider
+import io.github.doubaoa11y.ModuleRuntime
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -51,6 +52,7 @@ class SettingsActivity : Activity() {
         const val SPONSOR = "sponsor"
         const val ADVANCED = "advanced"
         const val PATCH_WIZARD = "patch"
+        internal const val STALE_RUNTIME_SOURCE = "staleRuntimeSource"
 
         const val AUTHOR = "乐天知命故不忧"
         const val QQ_GROUP = "1135031490"
@@ -70,6 +72,7 @@ class SettingsActivity : Activity() {
     private var page = HOME
     val currentPage: String get() = page
     private var pausedOnce = false
+    private var resumed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -86,19 +89,19 @@ class SettingsActivity : Activity() {
         }
         build()
         if (page == HOME) {
-            val agreedBefore = Disclaimer.agreed(this)
             Disclaimer.showIfNeeded(this) { send(ConfigSpec.CMD_STATUS) }
-            if (!agreedBefore) prefs.edit().putInt("lastVersionCode", ConfigSpec.MODULE_VERSION_CODE).apply()
         }
     }
 
     override fun onPause() {
+        resumed = false
         pausedOnce = true
         super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
+        resumed = true
         AppStorage.onResume(this)
         PatchWizardPage.onResume(this)
         if (pausedOnce && page in setOf(CANDIDATE, WORDS, STATE, SOUND, BACKUP)) {
@@ -109,7 +112,7 @@ class SettingsActivity : Activity() {
     }
 
     override fun onDestroy() {
-        pendingStatus = null
+        statusProbes.begin()
         Updater.detach(this)
         AppStorage.detach(this)
         PatchWizardPage.detach(this)
@@ -228,7 +231,7 @@ class SettingsActivity : Activity() {
 
     private fun home(root: LinearLayout) {
         val st = TextView(this).apply {
-            text = "当前版本 ${ConfigSpec.MODULE_VERSION_NAME}\n状态：正在查询…"
+            text = HomeStatusPolicy.QUERYING
             isFocusable = true
             setPadding(0, pad / 2, 0, pad / 2)
         }
@@ -261,70 +264,62 @@ class SettingsActivity : Activity() {
     }
 
     private fun hideFix() {
-        fixButton?.visibility = View.GONE
+        fixButton?.apply {
+            visibility = View.GONE
+            text = ""
+            setOnClickListener(null)
+        }
     }
 
-    internal fun openPatchWizard() {
-        startActivity(Intent(this, SettingsActivity::class.java).putExtra(EXTRA_PAGE, PATCH_WIZARD))
+    internal data class StatusReceipt(val kind: HomeStatusPolicy.ReceiptKind, val message: String = "", val extras: Bundle? = null) {
+        fun forPolicy() = HomeStatusPolicy.Receipt(
+            kind, message, (extras?.get("moduleVersion") as? Int)?.takeIf { it >= 0 },
+            ModuleRuntime.fromWire(extras?.getString(ModuleRuntime.EXTRA)), extras?.get("active") as? Boolean
+        )
     }
 
-    private data class StatusReceipt(val ok: Boolean, val msg: String, val extras: Bundle?)
-    private var pendingStatus: StatusReceipt? = null
-    private var statusProbeRunning = false
-    private var lastReceipt = 0L
+    private val statusProbes = StatusProbeQueue<StatusReceipt>()
 
-    private fun refreshStatus(receipt: StatusReceipt, id: Long) {
-        if (id < lastReceipt) return
-        lastReceipt = id
-        pendingStatus = receipt
-        if (statusProbeRunning) return
-        statusProbeRunning = true
+    private fun refreshStatus(request: StatusProbeQueue.Request<StatusReceipt>) {
         val app = applicationContext
-        val target = status
         Thread {
-            val probe = runCatching { ApkPatcher.inspect(app) }
+            val probe = runCatching { ApkPatcher.inspect(app) }.getOrElse(ApkPatcher::unknown)
             runOnUiThread {
-                statusProbeRunning = false
+                val next = statusProbes.finish()
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                val latest = pendingStatus ?: return@runOnUiThread
-                pendingStatus = null
-                if (target !== status) {
-                    refreshStatus(latest, lastReceipt)
-                    return@runOnUiThread
-                }
-                probe.onSuccess { renderStatus(latest, it) }.onFailure {
-                    status?.append("\n豆包安装状态检测失败，请刷新重试。")
-                }
+                if (next != null) refreshStatus(next)
+                else if (resumed && statusProbes.isCurrent(request.id)) renderStatus(request.receipt, probe)
             }
         }.start()
     }
 
     private fun renderStatus(receipt: StatusReceipt, installed: ApkPatcher.DoubaoStatus) {
-        val integrated = installed.kind == ApkPatcher.PatchKind.LOCAL_INTEGRATED
-        val running = receipt.extras?.getInt("moduleVersion", -1) ?: -1
-        val mismatch = (integrated && !installed.embeddedModuleMatchesCurrent) ||
-            (receipt.ok && running >= 0 && running != ConfigSpec.MODULE_VERSION_CODE)
-        val fixLabel = if (integrated) "一键注入新模块" else "去强行停止豆包输入法"
-        val lead = if (mismatch) "注意：豆包输入法中的模块与当前安装版本不匹配，请点击“$fixLabel”。\n" else ""
-        val text = "${lead}当前版本 ${ConfigSpec.MODULE_VERSION_NAME}\n状态：${receipt.msg}"
-        status?.text = text
-        status?.announceForAccessibility(text)
-        when {
-            mismatch -> showFix(fixLabel) { if (integrated) openPatchWizard() else Updater.openDoubaoInfo(this) }
-            !receipt.ok && installed.kind in setOf(ApkPatcher.PatchKind.ORIGINAL, ApkPatcher.PatchKind.NOT_INSTALLED) ->
-                showFix("注入无障碍模块") { openPatchWizard() }
-            !receipt.ok -> showFix(fixLabel) { if (integrated) openPatchWizard() else Updater.openDoubaoInfo(this) }
-            prefs.getBoolean("moduleOn", true) && receipt.extras?.getBoolean("active", true) == false ->
-                showFix("打开无障碍设置") { runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } }
-            else -> hideFix()
+        val decision = HomeStatusPolicy.decide(installed, receipt.forPolicy(), prefs.getBoolean("moduleOn", true))
+        status?.text = decision.text
+        status?.announceForAccessibility(decision.text)
+        val action = decision.action
+        if (action == null || action == HomeStatusPolicy.Action.RETRY) hideFix()
+        else showFix(action.label) { performStatusAction(decision) }
+        Updater.afterUpdate(this, decision) { performStatusAction(decision) }
+    }
+
+    private fun performStatusAction(decision: HomeStatusPolicy.Decision) {
+        when (decision.action) {
+            HomeStatusPolicy.Action.WIZARD, HomeStatusPolicy.Action.INJECT, HomeStatusPolicy.Action.EXTERNAL_GUIDE ->
+                startActivity(Intent(this, SettingsActivity::class.java).putExtra(EXTRA_PAGE, PATCH_WIZARD)
+                    .putExtra(STALE_RUNTIME_SOURCE, decision.staleRuntimeSource))
+            HomeStatusPolicy.Action.FORCE_STOP -> Updater.openDoubaoInfo(this)
+            HomeStatusPolicy.Action.ACCESSIBILITY -> runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+            HomeStatusPolicy.Action.RETRY -> send(ConfigSpec.CMD_STATUS)
+            null -> Unit
         }
-        Updater.afterUpdate(this, integrated)
     }
 
     // ---------------- 高级 ----------------
 
     private fun advanced(root: LinearLayout) {
         addGroup(root, Group.MAIN)
+        root.addView(entry(PATCH_WIZARD))
 
         root.addView(heading("问题反馈"))
         root.addView(note("日志保存目录：${AppStorage.displayDir(AppStorage.DIR_LOGS)}\n遇到问题时：1. 打开“记录日志”；2. 回去重现一次问题；3. 回到这里点“复制日志”粘贴发给作者，日志很长就点“保存日志文件”，把保存好的文件发给作者。"))
@@ -620,56 +615,68 @@ class SettingsActivity : Activity() {
     }
 
     /** 把全部设置值（和可选命令）发给豆包进程；用有序广播拿回执 */
-    fun send(cmd: String?) {
-        if (!prefs.getBoolean("moduleOn", true) || !prefs.getBoolean("soundOn", false)) io.github.doubaoa11y.SoundEngine.stop()
-        val intent = Intent(ConfigSpec.ACTION_CONFIG).setPackage(ConfigSpec.TARGET_PACKAGE)
-        intent.clipData = android.content.ClipData.newRawUri("config", io.github.doubaoa11y.SettingsProvider.URI)
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        for (item in ConfigSpec.items) intent.putExtra(item.key, prefs.getBoolean(item.key, item.default))
-        for (item in ConfigSpec.intItems) intent.putExtra(item.key, prefs.getInt(item.key, item.default))
-        for (item in ConfigSpec.strItems) intent.putExtra(item.key, prefs.getString(item.key, item.default) ?: item.default)
-        val words = prefs.getString(PREF_WORDS, "").orEmpty()
-        if (words.length > WordTransferFormat.MAX_CHARS) {
-            toast("自定义解释词超过容量，请调整后同步")
-            return
+    fun send(cmd: String?) = sendCommand(cmd, null)
+
+    internal fun queryStatus(callback: (StatusReceipt) -> Unit) = sendCommand(ConfigSpec.CMD_STATUS, callback)
+
+    private fun sendCommand(cmd: String?, callback: ((StatusReceipt) -> Unit)?) {
+        val homeQuery = status != null && cmd == ConfigSpec.CMD_STATUS
+        val sequence = if (homeQuery) statusProbes.begin() else 0L
+        if (homeQuery) {
+            hideFix()
+            status?.text = HomeStatusPolicy.QUERYING
         }
-        intent.putExtra(ConfigSpec.EXTRA_CUSTOM_WORDS, words)
-        if (cmd != null) intent.putExtra(ConfigSpec.EXTRA_CMD, cmd)
-        val requestId = SettingsProvider.recordRequest(intent, prefs)
+        fun deliver(receipt: StatusReceipt) {
+            if (isFinishing || isDestroyed) return
+            when {
+                callback != null -> callback(receipt)
+                homeQuery -> statusProbes.receive(sequence, receipt)?.let(::refreshStatus)
+                receipt.kind == HomeStatusPolicy.ReceiptKind.SEND_FAILED -> toast("发送失败：${receipt.message}")
+                receipt.kind == HomeStatusPolicy.ReceiptKind.NO_REPLY -> toast("豆包尚未响应。请在模块首页刷新状态，查看安装和启用指引。")
+                cmd != null -> AlertDialog.Builder(this).setMessage(receipt.message).setPositiveButton("知道了", null).show()
+            }
+        }
+
         try {
+            if (!prefs.getBoolean("moduleOn", true) || !prefs.getBoolean("soundOn", false)) io.github.doubaoa11y.SoundEngine.stop()
+            val intent = Intent(ConfigSpec.ACTION_CONFIG).setPackage(ConfigSpec.TARGET_PACKAGE)
+            intent.clipData = android.content.ClipData.newRawUri("config", io.github.doubaoa11y.SettingsProvider.URI)
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            for (item in ConfigSpec.items) intent.putExtra(item.key, prefs.getBoolean(item.key, item.default))
+            for (item in ConfigSpec.intItems) intent.putExtra(item.key, prefs.getInt(item.key, item.default))
+            for (item in ConfigSpec.strItems) intent.putExtra(item.key, prefs.getString(item.key, item.default) ?: item.default)
+            val words = prefs.getString(PREF_WORDS, "").orEmpty()
+            if (words.length > WordTransferFormat.MAX_CHARS) {
+                deliver(StatusReceipt(HomeStatusPolicy.ReceiptKind.SEND_FAILED, "自定义解释词超过容量，请调整后同步"))
+                return
+            }
+            intent.putExtra(ConfigSpec.EXTRA_CUSTOM_WORDS, words)
+            if (cmd != null) intent.putExtra(ConfigSpec.EXTRA_CMD, cmd)
+            val requestId = SettingsProvider.recordRequest(intent, prefs)
             applicationContext.sendOrderedBroadcast(intent, null, object : BroadcastReceiver() {
                 override fun onReceive(context: Context, i: Intent) {
-                    val ok = resultCode == RESULT_OK && resultData != null
-                    val extras = if (ok) getResultExtras(false) else null
-                    if (extras != null) SettingsProvider.applyReceipt(prefs, requestId, extras)
-                    if (isFinishing || isDestroyed) return
-                    // 改开关时成功就不打扰，只在没送到时提示
-                    if (cmd == null && ok) return
-                    val msg = if (ok) {
-                        when (cmd) {
-                            ConfigSpec.CMD_DUMP -> "已输出键位表。$resultData"
-                            ConfigSpec.CMD_RESET -> "已恢复默认。$resultData"
-                            else -> resultData
+                    val extras = getResultExtras(false)
+                    if (resultCode != RESULT_OK) {
+                        deliver(StatusReceipt(HomeStatusPolicy.ReceiptKind.NO_REPLY, extras = extras))
+                        return
+                    }
+                    if (extras != null) {
+                        if (extras.getLong(SettingsProvider.REQUEST_ID, requestId) != requestId) {
+                            deliver(StatusReceipt(HomeStatusPolicy.ReceiptKind.SEND_FAILED, "豆包回执序号不匹配，请刷新重试", extras))
+                            return
                         }
-                    } else {
-                        "未收到豆包输入法回执，请在任意编辑框弹出一次输入法后刷新。"
+                        SettingsProvider.applyReceipt(prefs, requestId, extras)
                     }
-                    val st = status
-                    if (st != null) {
-                        refreshStatus(StatusReceipt(ok, msg.orEmpty(), extras), requestId)
-                    } else if (ok && cmd != null) {
-                        // 复制、保存日志这类命令：结果用对话框显示，读屏会读出来
-                        if (!isFinishing) AlertDialog.Builder(this@SettingsActivity)
-                            .setMessage(msg)
-                            .setPositiveButton("知道了", null)
-                            .show()
-                    } else if (!ok) {
-                        Toast.makeText(this@SettingsActivity, msg, Toast.LENGTH_LONG).show()
+                    val message = when (cmd) {
+                        ConfigSpec.CMD_DUMP -> "已输出键位表。${resultData.orEmpty()}"
+                        ConfigSpec.CMD_RESET -> "已恢复默认。${resultData.orEmpty()}"
+                        else -> resultData.orEmpty()
                     }
+                    deliver(StatusReceipt(HomeStatusPolicy.ReceiptKind.SUCCESS, message, extras))
                 }
             }, null, RESULT_CANCELED, null, null)
         } catch (t: Throwable) {
-            if (status != null) refreshStatus(StatusReceipt(false, "发送失败：${t.message}", null), requestId)
+            deliver(StatusReceipt(HomeStatusPolicy.ReceiptKind.SEND_FAILED, t.message ?: t.javaClass.simpleName))
         }
     }
 }

@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import android.view.inputmethod.EditorInfo
+import io.github.doubaoa11y.ModuleRuntime
 import io.github.doubaoa11y.ConfigSpec
 
 /**
@@ -303,9 +304,25 @@ object ServiceHooks {
         "豆包版本未知"
     }
 
-    private fun statusExtras(intent: Intent) = android.os.Bundle().apply {
+    private fun runtimeMode(context: Context): ModuleRuntime = try {
+        val env = RuntimeEnv.detect(context)
+        when {
+            !env.isLspatch -> ModuleRuntime.ROOT
+            env.useManager == true -> ModuleRuntime.MANAGER
+            env.useManager == false -> ModuleRuntime.INTEGRATED
+            else -> ModuleRuntime.UNKNOWN
+        }
+    } catch (t: Throwable) {
+        L.hookError("ServiceHooks.runtimeMode", t)
+        ModuleRuntime.UNKNOWN
+    }
+
+    private fun statusExtras(context: Context, intent: Intent) = android.os.Bundle().apply {
         val key = io.github.doubaoa11y.SettingsProvider.REQUEST_ID
         if (intent.hasExtra(key)) putLong(key, intent.getLongExtra(key, -1))
+        if (intent.getStringExtra(ConfigSpec.EXTRA_CMD) == ConfigSpec.CMD_STATUS) {
+            putString(ModuleRuntime.EXTRA, runtimeMode(context).name)
+        }
         putInt("moduleVersion", ConfigSpec.MODULE_VERSION_CODE)
         putBoolean("active", VirtualKeys.enabled)
         putBoolean("sync_upperGestureOn", Config.upperOn)
@@ -355,7 +372,7 @@ object ServiceHooks {
                     handle(intent)
                     if (cmd == ConfigSpec.CMD_LOG_COPY) {
                         val ordered = isOrderedBroadcast
-                        val extras = if (ordered) statusExtras(intent) else null
+                        val extras = if (ordered) statusExtras(ctx, intent) else null
                         val pending = goAsync()
                         Thread({
                             try {
@@ -391,7 +408,7 @@ object ServiceHooks {
                         resultCode = Activity.RESULT_OK
                         resultData = msg ?: if (cmd == null) "已保存" else shortStatus(ctx)
                         // 豆包里正在运行的模块版本及在输入法内直接切换过的开关状态
-                        setResultExtras(statusExtras(intent))
+                        setResultExtras(statusExtras(ctx, intent))
                         L.i("状态：${status(ctx)}")
                     }
                 } catch (t: Throwable) {

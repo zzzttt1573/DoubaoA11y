@@ -7,6 +7,7 @@ import io.github.doubaoa11y.patch.ApkPatcher
  */
 internal object PatchWizardPolicy {
     enum class Stage {
+        RETRY,
         NEED_INSTALL_PERMISSION,
         INSTALL_PREPARED,
         NEED_OFFICIAL_DOUBAO,
@@ -18,13 +19,14 @@ internal object PatchWizardPolicy {
         INTEGRATED_READY
     }
 
-    data class Input(
+    data class Input @JvmOverloads constructor(
         val canInstall: Boolean,
         val kind: ApkPatcher.PatchKind,
         val embeddedModuleMatchesCurrent: Boolean,
         val hasPrepared: Boolean,
         val preparedIsHotUpdate: Boolean,
-        val preparedSingleApk: Boolean
+        val preparedSingleApk: Boolean,
+        val runtimeMismatch: Boolean = false
     )
 
     data class Decision(
@@ -36,6 +38,11 @@ internal object PatchWizardPolicy {
 
     @JvmStatic
     fun decide(input: Input): Decision = when {
+        input.kind == ApkPatcher.PatchKind.UNKNOWN -> Decision(Stage.RETRY)
+
+        input.kind == ApkPatcher.PatchKind.EXTERNAL_INTEGRATED || input.kind == ApkPatcher.PatchKind.MANAGER ->
+            Decision(Stage.OTHER_PATCHED_UNINSTALL)
+
         !input.canInstall -> Decision(Stage.NEED_INSTALL_PERMISSION)
 
         input.kind == ApkPatcher.PatchKind.NOT_INSTALLED && input.hasPrepared && !input.preparedIsHotUpdate ->
@@ -48,9 +55,6 @@ internal object PatchWizardPolicy {
         input.kind == ApkPatcher.PatchKind.NOT_INSTALLED ->
             Decision(Stage.NEED_OFFICIAL_DOUBAO)
 
-        input.kind == ApkPatcher.PatchKind.OTHER_PATCHED ->
-            Decision(Stage.OTHER_PATCHED_UNINSTALL)
-
         input.kind == ApkPatcher.PatchKind.ORIGINAL && input.hasPrepared && !input.preparedIsHotUpdate ->
             Decision(
                 stage = Stage.UNINSTALL_ORIGINAL_FOR_PREPARED,
@@ -60,7 +64,7 @@ internal object PatchWizardPolicy {
         input.kind == ApkPatcher.PatchKind.ORIGINAL ->
             Decision(Stage.GENERATE_PATCH)
 
-        input.kind == ApkPatcher.PatchKind.LOCAL_INTEGRATED && !input.embeddedModuleMatchesCurrent &&
+        input.kind == ApkPatcher.PatchKind.LOCAL_INTEGRATED && (!input.embeddedModuleMatchesCurrent || input.runtimeMismatch) &&
             input.hasPrepared && input.preparedIsHotUpdate ->
             Decision(
                 stage = Stage.INSTALL_HOT_UPDATE,
@@ -68,7 +72,7 @@ internal object PatchWizardPolicy {
                 showManualExport = input.preparedSingleApk
             )
 
-        input.kind == ApkPatcher.PatchKind.LOCAL_INTEGRATED && !input.embeddedModuleMatchesCurrent ->
+        input.kind == ApkPatcher.PatchKind.LOCAL_INTEGRATED && (!input.embeddedModuleMatchesCurrent || input.runtimeMismatch) ->
             Decision(Stage.GENERATE_HOT_UPDATE)
 
         else ->

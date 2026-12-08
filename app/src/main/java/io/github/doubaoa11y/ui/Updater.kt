@@ -528,7 +528,7 @@ object Updater {
         error("跳转次数太多")
     }
 
-    /** 用系统安装器装下载好的 apk（安装会结束本应用，下次打开时提示强行停止豆包） */
+    /** 用系统安装器装下载好的 apk（下次打开时重新核对运行状态） */
     private fun install(act: Activity, status: TextView, file: File) {
         io.github.doubaoa11y.patch.InstallSession.install(act, act.packageName,
             PackageInstaller.SessionParams.MODE_FULL_INSTALL, listOf(file), afterCopy = { file.delete() }) { _, _, msg ->
@@ -544,31 +544,20 @@ object Updater {
         }
     }
 
-    fun forceStopDialog(act: Activity, title: String, msg: String) {
-        AlertDialog.Builder(act)
-            .setTitle(title)
-            .setMessage(msg)
-            .setPositiveButton("打开豆包输入法的应用信息") { _, _ -> openDoubaoInfo(act) }
-            .setNegativeButton("知道了", null)
-            .show().also { track(act, it) }
-    }
-
-    /** 这次打开时模块版本比上次高（刚更新过）：提示强行停止豆包输入法 */
-    fun afterUpdate(act: SettingsActivity, integrated: Boolean) {
-        val prefs = act.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    internal fun afterUpdate(act: SettingsActivity, decision: HomeStatusPolicy.Decision, onFix: () -> Unit) {
+        if (!decision.conclusive) return
+        val prefs = act.prefs
         val last = prefs.getInt("lastVersionCode", 0)
-        prefs.edit().putInt("lastVersionCode", ConfigSpec.MODULE_VERSION_CODE).apply()
-
-        if (last != 0 && last < ConfigSpec.MODULE_VERSION_CODE) {
-            if (integrated) {
-                AlertDialog.Builder(act).setTitle("模块已更新")
-                    .setMessage("请一键注入新模块以同步豆包输入法。")
-                    .setPositiveButton("一键注入新模块") { _, _ -> act.openPatchWizard() }
-                    .setNegativeButton("稍后", null).show().also { track(act, it) }
-                return
-            }
-            forceStopDialog(act, "模块已更新到 ${ConfigSpec.MODULE_VERSION_NAME}",
-                "请在豆包输入法的应用信息里点“强行停止”，再弹出一次键盘，新版本才会生效。")
+        val current = ConfigSpec.MODULE_VERSION_CODE
+        if (last == current) return
+        if (last in 1 until current && decision.warning != null && decision.action != null) {
+            AlertDialog.Builder(act)
+                .setTitle("模块已更新到 ${ConfigSpec.MODULE_VERSION_NAME}")
+                .setMessage(decision.warning)
+                .setPositiveButton(decision.action.label) { _, _ -> onFix() }
+                .setNegativeButton("稍后", null)
+                .show().also { track(act, it) }
         }
+        prefs.edit().putInt("lastVersionCode", current).apply()
     }
 }

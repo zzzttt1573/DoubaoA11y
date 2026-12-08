@@ -47,9 +47,9 @@ object Disclaimer {
         box.addView(text(
             "1. 本模块是个人为视障用户开发的无障碍辅助工具，与北京字节跳动科技有限公司及豆包输入法官方没有任何关系，也没有得到其授权。\n" +
                 "2. 本模块免费提供，不收集、不上传你输入的任何内容和个人信息，不得用于商业或违法用途。\n" +
-                "3. 使用本模块需要用 LSPatch 修补豆包输入法，可能出现词库或登录丢失、账号异常、功能失效等情况，风险由你自行承担，开发者不承担责任。", 17f))
+                "3. 免 Root 修补后无法登录豆包或使用云同步。卸载会清除豆包本地数据，请先在本模块的“备份与恢复”中备份可导出的内容。修补还可能影响输入法功能，风险由你自行承担，开发者不承担责任。", 17f))
         box.addView(text(
-            "如果你是直接下载的直装版 APK，这不是原作者制作的，直装版可能有安全风险，原作者不对直装版的问题和风险负责！！！",
+            "第三方提供的、已嵌入模块的豆包输入法安装包可能有安全风险，原作者不对这些安装包的问题和风险负责。",
             18f, bold = true, color = Color.rgb(0xB0, 0x00, 0x20)))
         box.addView(text("完整声明见整合包里的“使用说明.txt”。", 15f, color = Color.DKGRAY))
 
@@ -61,7 +61,12 @@ object Disclaimer {
             setOnClickListener { onClick() }
         }
         val agree = button("同意") {
-            act.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY, ConfigSpec.MODULE_VERSION_CODE).apply()
+            val prefs = act.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val edit = prefs.edit()
+            if (!prefs.contains("lastVersionCode")) {
+                edit.putInt("lastVersionCode", prefs.getInt(KEY, ConfigSpec.MODULE_VERSION_CODE))
+            }
+            edit.putInt(KEY, ConfigSpec.MODULE_VERSION_CODE).apply()
             dlg.dismiss()
             onAgree()
         }

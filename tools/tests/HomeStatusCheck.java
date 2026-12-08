@@ -1,0 +1,123 @@
+import io.github.doubaoa11y.ConfigSpec;
+import io.github.doubaoa11y.ModuleRuntime;
+import io.github.doubaoa11y.patch.ApkPatcher.DoubaoStatus;
+import io.github.doubaoa11y.patch.ApkPatcher.PatchKind;
+import io.github.doubaoa11y.ui.HomeStatusPolicy;
+import io.github.doubaoa11y.ui.HomeStatusPolicy.Action;
+import io.github.doubaoa11y.ui.HomeStatusPolicy.Decision;
+import io.github.doubaoa11y.ui.HomeStatusPolicy.Receipt;
+import io.github.doubaoa11y.ui.HomeStatusPolicy.ReceiptKind;
+import io.github.doubaoa11y.ui.PatchWizardPolicy;
+import io.github.doubaoa11y.ui.StatusProbeQueue;
+import java.util.Collections;
+
+class HomeStatusCheck {
+    private static final int CURRENT = ConfigSpec.MODULE_VERSION_CODE;
+    private static final Receipt NO_REPLY = new Receipt(ReceiptKind.NO_REPLY, "", null, null, null);
+    private static final Receipt FAILED = new Receipt(ReceiptKind.SEND_FAILED, "解释词超过容量", null, null, null);
+
+    private static Receipt reply(Integer version, ModuleRuntime mode) {
+        return new Receipt(ReceiptKind.SUCCESS, "模块已生效", version, mode, true);
+    }
+
+    private static Decision decide(PatchKind kind, boolean matches, Receipt receipt) {
+        DoubaoStatus disk = new DoubaoStatus(kind, 10, "test", true, null, Collections.emptyList(),
+                -1, matches, "apk-snapshot", kind == PatchKind.LOCAL_INTEGRATED, "指纹读取失败");
+        return HomeStatusPolicy.INSTANCE.decide(disk, receipt, true);
+    }
+
+    private static void check(boolean ok, String message) {
+        if (!ok) throw new AssertionError(message);
+    }
+
+    private static void expect(Decision d, Action action, String... fragments) {
+        check(d.getAction() == action, "unexpected action: " + d);
+        for (String text : fragments) check(d.getText().contains(text), "missing " + text + ": " + d);
+        if (d.getWarning() != null) {
+            check(d.getText().startsWith(d.getWarning() + "\n当前版本"), "warning order: " + d);
+            check(!d.getText().contains("模块已生效"), "stale success: " + d);
+            check(d.getConclusive(), "confirmed mismatch must reach upgrade handler");
+        }
+    }
+
+    public static void main(String[] args) {
+        expect(decide(PatchKind.NOT_INSTALLED, false, NO_REPLY), null, "未安装豆包输入法", "应用商店");
+        expect(decide(PatchKind.ORIGINAL, false, NO_REPLY), Action.WIZARD, "官方版豆包输入法", "注入无障碍模块", "LSPosed");
+        expect(decide(PatchKind.MANAGER, false, NO_REPLY), null, "LSPatch", "弹出");
+        for (PatchKind integrated : new PatchKind[]{PatchKind.LOCAL_INTEGRATED, PatchKind.EXTERNAL_INTEGRATED}) {
+            Decision waiting = decide(integrated, true, NO_REPLY);
+            expect(waiting, null, "已经装进豆包输入法", "切换", "键盘");
+            check(!waiting.getConclusive() && waiting.getWarning() == null, "no reply consumed upgrade");
+            Action repair = integrated == PatchKind.LOCAL_INTEGRATED ? Action.INJECT : Action.EXTERNAL_GUIDE;
+            for (Receipt receipt : new Receipt[]{NO_REPLY, FAILED, reply(CURRENT, null), reply(CURRENT - 1, null),
+                    reply(null, null), reply(CURRENT - 1, ModuleRuntime.UNKNOWN)}) {
+                Decision mismatch = decide(integrated, false, receipt);
+                expect(mismatch, repair, "不一致");
+                check(!mismatch.getText().contains("强行停止"), "integrated advised force-stop");
+            }
+            Decision stale = decide(integrated, true, reply(CURRENT - 1, ModuleRuntime.INTEGRATED));
+            expect(stale, repair, "不一致");
+            if (integrated == PatchKind.EXTERNAL_INTEGRATED) {
+                expect(stale, repair, "原来的修补工具", "备份与恢复", "卸载", "重新注入");
+            } else {
+                check("apk-snapshot".equals(stale.getStaleRuntimeSource()), "lost stale process evidence");
+            }
+        }
+        for (Receipt receipt : new Receipt[]{NO_REPLY, FAILED, reply(CURRENT - 1, ModuleRuntime.ROOT)}) {
+            Decision unknown = decide(PatchKind.UNKNOWN, false, receipt);
+            expect(unknown, Action.RETRY, "暂时无法检测", "指纹读取失败");
+            check(!unknown.getConclusive() && unknown.getWarning() == null, "unknown consumed upgrade");
+        }
+        for (PatchKind kind : PatchKind.values()) {
+            if (kind == PatchKind.UNKNOWN || kind == PatchKind.NOT_INSTALLED) continue;
+            Decision failed = decide(kind, true, FAILED);
+            expect(failed, Action.RETRY, "联系豆包输入法失败", "解释词超过容量");
+            check(!failed.getConclusive(), "send failure consumed upgrade");
+            Decision legacy = decide(kind, true, reply(null, null));
+            expect(legacy, Action.RETRY, "没查到模块版本");
+            check(!legacy.getConclusive(), "legacy consumed upgrade");
+        }
+        expect(decide(PatchKind.ORIGINAL, false, reply(CURRENT - 1, ModuleRuntime.ROOT)), Action.FORCE_STOP, "强行停止");
+        expect(decide(PatchKind.MANAGER, false, reply(CURRENT - 1, null)), Action.FORCE_STOP, "强行停止");
+        expect(decide(PatchKind.ORIGINAL, false, reply(CURRENT + 1, null)), Action.RETRY, "更新");
+        expect(decide(PatchKind.ORIGINAL, false, reply(CURRENT - 1, ModuleRuntime.INTEGRATED)), Action.RETRY, "状态异常");
+        expect(decide(PatchKind.ORIGINAL, false, reply(CURRENT - 1, ModuleRuntime.UNKNOWN)), Action.RETRY, "状态异常");
+        expect(decide(PatchKind.LOCAL_INTEGRATED, true, reply(CURRENT, null)), null, "模块已生效");
+        expect(decide(PatchKind.MANAGER, false, new Receipt(ReceiptKind.SUCCESS, "读屏没开", CURRENT,
+                ModuleRuntime.MANAGER, false)), Action.ACCESSIBILITY, "读屏没开");
+
+        check(wizard(PatchKind.UNKNOWN, false, false, true) == PatchWizardPolicy.Stage.RETRY, "unknown offered install");
+        check(wizard(PatchKind.LOCAL_INTEGRATED, true, true, false) == PatchWizardPolicy.Stage.GENERATE_HOT_UPDATE,
+                "stale process shown as ready");
+        check(wizard(PatchKind.LOCAL_INTEGRATED, true, true, true) == PatchWizardPolicy.Stage.INSTALL_HOT_UPDATE,
+                "prepared resync lost");
+        check(wizard(PatchKind.LOCAL_INTEGRATED, true, false, true) == PatchWizardPolicy.Stage.INTEGRATED_READY,
+                "stale repair after install");
+        check(wizard(PatchKind.EXTERNAL_INTEGRATED, true, true, true) == PatchWizardPolicy.Stage.OTHER_PATCHED_UNINSTALL,
+                "external package offered local update");
+        checkProbeOrder();
+        System.out.println("PASS HomeStatusCheck");
+    }
+
+    private static void checkProbeOrder() {
+        StatusProbeQueue<String> queue = new StatusProbeQueue<>();
+        long first = queue.begin();
+        check(queue.receive(first, "first") != null, "first probe not started");
+        long second = queue.begin();
+        check(!queue.isCurrent(first), "new request failed to invalidate running snapshot");
+        check(queue.receive(second, "second") == null, "concurrent probe started");
+        long latest = queue.begin();
+        check(queue.receive(second, "late") == null, "late receipt accepted");
+        check(queue.receive(latest, "latest") == null, "latest should wait for worker");
+        StatusProbeQueue.Request<String> next = queue.finish();
+        check(next != null && next.getId() == latest && "latest".equals(next.getReceipt()), "wrong probe rerun");
+        long waiting = queue.begin();
+        check(queue.finish() == null && !queue.isCurrent(latest), "old snapshot used while waiting for receipt");
+        check(queue.receive(waiting, "ready") != null, "worker did not restart after delayed receipt");
+    }
+
+    private static PatchWizardPolicy.Stage wizard(PatchKind kind, boolean matches, boolean stale, boolean prepared) {
+        return PatchWizardPolicy.decide(new PatchWizardPolicy.Input(kind != PatchKind.UNKNOWN, kind, matches,
+                prepared, prepared, true, stale)).getStage();
+    }
+}

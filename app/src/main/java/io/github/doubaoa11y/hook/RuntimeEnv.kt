@@ -32,7 +32,7 @@ object RuntimeEnv {
             if (!isLspatch) return "原版APK（LSPosed/Root，$abi）"
             val mode = when (useManager) {
                 true -> "外部LSPatch本地模式(useManager=true)"
-                false -> "内置LSPatch集成模式(useManager=false)"
+                false -> "LSPatch集成模式(useManager=false)"
                 null -> "LSPatch修补环境"
             }
             val sig = if (sigBypassLevel != null) "，sigBypass=$sigBypassLevel" else ""
@@ -194,7 +194,7 @@ object RuntimeEnv {
 
     private fun parseLspatchConfigJson(txt: String): Pair<Boolean?, Int?>? = try {
         val j = JSONObject(txt)
-        val um = if (j.has("useManager")) j.optBoolean("useManager") else null
+        val um = j.opt("useManager") as? Boolean
         val sb = if (j.has("sigBypassLevel")) j.optInt("sigBypassLevel") else null
         um to sb
     } catch (_: Throwable) {

@@ -21,7 +21,7 @@ import java.util.TimeZone
 
 /**
  * 本机持久化签名密钥：首次修补时在私有目录生成并保存，
- * 后续模块升级同步到豆包时复用同一把密钥，可直接覆盖安装、不丢词库和登录态。
+ * 后续模块升级同步到豆包时复用同一把密钥，可直接覆盖安装、保留本地数据。
  */
 object LocalKeystore {
     private const val FILE_NAME = "local_patch.p12"
@@ -54,11 +54,11 @@ object LocalKeystore {
     @Synchronized
     fun loadIfExists(context: Context): Material? {
         val file = storeFile(context)
-        if (!file.isFile) return null
+        if (java.nio.file.Files.notExists(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) return null
         return try {
             load(file)
-        } catch (_: Throwable) {
-            null
+        } catch (e: Exception) {
+            throw IllegalStateException("无法读取已有本机签名密钥", e)
         }
     }
 
