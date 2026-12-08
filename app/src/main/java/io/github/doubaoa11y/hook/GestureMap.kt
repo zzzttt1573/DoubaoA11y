@@ -139,6 +139,8 @@ object GestureMap {
     /** 执行一个动作，返回是否真的做了事情（做不了要震两下提示） */
     fun run(action: Int): Boolean {
         if (action == ConfigSpec.ACT_NONE) return false
+        if (action != ConfigSpec.ACT_SEND && action != ConfigSpec.ACT_SEND_AND_HIDE && action != ConfigSpec.ACT_RUN_OPTION)
+            KeyboardOps.cancelPendingSend()
         if (action != ConfigSpec.ACT_SMART_ORGANIZE) KeyboardOps.cancelOrganizeWatch()
         // 编辑选项轮盘：上下滑切换，双击执行
         if (action == ConfigSpec.ACT_PREV_OPTION) return EditOptions.prev()
@@ -158,6 +160,9 @@ object GestureMap {
             if (!Candidates.hasCandidates() || Candidates.isEnglishBoard()) return false
             Candidates.toggleSingles()
             return true
+        }
+        if (action == ConfigSpec.ACT_DELETE_LEFT) {
+            KeyboardOps.deleteCandidateLetter()?.let { return it }
         }
         if (EditActions.handles(action)) {
             val ok = EditActions.run(action)
@@ -223,8 +228,7 @@ object GestureMap {
         ConfigSpec.ACT_DEFAULT,
         -> "当前编辑框不支持"
 
-        ConfigSpec.ACT_SEND -> "这个输入框没有发送"
-        ConfigSpec.ACT_SEND_AND_HIDE -> "这个输入框没有发送"
+        ConfigSpec.ACT_SEND, ConfigSpec.ACT_SEND_AND_HIDE -> "发送失败"
         ConfigSpec.ACT_SWITCH_SCREEN -> "切换不了输入方式"
         ConfigSpec.ACT_HIDE -> "键盘收不起来"
         ConfigSpec.ACT_SMART_ORGANIZE -> "当前豆包版本无法直接执行智能整理"

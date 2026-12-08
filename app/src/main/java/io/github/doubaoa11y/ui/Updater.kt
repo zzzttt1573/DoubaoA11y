@@ -39,6 +39,8 @@ object Updater {
 
     private val dialogs = mutableMapOf<Activity, MutableMap<AlertDialog, () -> Unit>>()
 
+    fun showing(act: Activity) = dialogs[act]?.keys?.any { it.isShowing } == true
+
     private fun track(act: Activity, dialog: AlertDialog, cancel: () -> Unit = {}) {
         dialogs.getOrPut(act) { mutableMapOf() }[dialog] = cancel
         dialog.setOnDismissListener {

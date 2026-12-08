@@ -154,6 +154,8 @@ object ToolbarInject {
     private var idleDispatchMethod: java.lang.reflect.Method? = null
     private var idleDispatchResolved = false
     private var registeredInIconMap = false
+    private var bindInstalled = false
+    internal val presetReady get() = registeredInIconMap && bindInstalled && !inEditSession && !CustomToolbar.editing()
 
     fun isToolEnabled(key: String): Boolean {
         val tool = toolMap[key] ?: return false
@@ -421,10 +423,10 @@ object ToolbarInject {
         if (bindMethods.isNotEmpty()) {
             for (m in bindMethods) {
                 L.i("ToolbarInject：找到顶部按钮绑定方法 ${m.name}")
-                Hooker.hookMember(m, SafeHook("ToolbarInject.bindButton", after = { p ->
+                bindInstalled = Hooker.hookMember(m, SafeHook("ToolbarInject.bindButton", after = { p ->
                     val iv = p.args[0] as? ImageView ?: return@SafeHook
                     applyCustomToolbarButton(iv)
-                }))
+                })) || bindInstalled
             }
         } else {
             L.w("ToolbarInject：未找到 5 参按钮绑定方法，降级到创建方法 L")
@@ -433,10 +435,10 @@ object ToolbarInject {
                 m.returnType == ImageView::class.java && m.parameterTypes.size >= 2 && !m.parameterTypes[0].isPrimitive
             }
             for (m in createMethods) {
-                Hooker.hookMember(m, SafeHook("ToolbarInject.createButton", after = { p ->
+                bindInstalled = Hooker.hookMember(m, SafeHook("ToolbarInject.createButton", after = { p ->
                     val iv = p.result as? ImageView ?: return@SafeHook
                     applyCustomToolbarButton(iv)
-                }))
+                })) || bindInstalled
             }
         }
     }

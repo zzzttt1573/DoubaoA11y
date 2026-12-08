@@ -1373,6 +1373,7 @@ object VirtualKeys {
     // ---------------- 合成触摸 ----------------
 
     private fun tap(v: View, k: Key) {
+        KeyboardOps.cancelPendingSend()
         finishPendingPair()
         KeyboardOps.cancelOrganizeWatch()
         val name = k.mainName()
@@ -1970,6 +1971,11 @@ object VirtualKeys {
     }
     fun pressCandidateSpace(): Boolean {
         val (v, k) = findKey("空格") ?: return false
+        pressImmediately(v, k)
+        return true
+    }
+    fun pressCandidateDelete(): Boolean {
+        val (v, k) = findKey("删除") ?: return false
         pressImmediately(v, k)
         return true
     }

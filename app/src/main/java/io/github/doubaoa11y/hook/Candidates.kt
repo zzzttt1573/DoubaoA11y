@@ -224,6 +224,8 @@ object Candidates {
     private var expectedCursor = -1
     private var selectionStart = -1
     private var selectionEnd = -1
+    val editorSelectionEmpty: Boolean? get() =
+        if (selectionStart < 0 || selectionEnd < 0) null else selectionStart == selectionEnd
     private var compositionStart = -1
     fun editorChanged(start: Int = -1, end: Int = -1) {
         VirtualKeys.cancelDigitSpeech()
@@ -678,6 +680,18 @@ object Candidates {
         val oldPy = pinyin
         val prevList = current
         val prevEng = engineIdx
+        val partialCommitted = request?.takeIf {
+            it.phase == Phase.DISPATCHED && it.editorSessionSeq == editorSessionSeq &&
+                it.connection === connection && py != oldPy &&
+                (py.isNotBlank() || list.isNotEmpty())
+        }
+        if (partialCommitted != null) {
+            partialCommitted.phase = Phase.COMPLETED
+            request = null
+            navigated = false
+            selectionLost = false
+            Sound.play("gesture")
+        }
         val moreFlag = RawSnapshot.parseHasMore(args)
         val snapshot = RawSnapshot(py, list, eng, moreFlag, rawIndices, raw.size)
         if (singleMode && (py != oldPy || isEnglishBoard() || !hasCandidates())) exitSingleMode()
@@ -741,6 +755,11 @@ object Candidates {
                 } else if (relocated != null && !selectionLost) {
                     sel = relocated
                     VirtualKeys.scrollCandidateBarTo(hostPositions[sel], list[sel])
+                } else if (oldPy != py) {
+                    navigated = false
+                    selectionLost = false
+                    sel = 0
+                    VirtualKeys.clearCandidateHighlight()
                 } else {
                     selectionLost = navigated
                     sel = 0

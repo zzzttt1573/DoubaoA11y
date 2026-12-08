@@ -5,7 +5,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
-import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.view.inputmethod.ExtractedTextRequest
 import io.github.doubaoa11y.ConfigSpec
 
@@ -69,18 +69,15 @@ object KeyboardOps {
             Speaker.speak(if (assoc) "已清除联想" else "候选栏已清空")
         }
         val version = ServiceHooks.hostVersion
-        if (!assoc && version in ConfigSpec.SUPPORTED_VERSIONS && version >= 100508018L) {
+        if (!assoc && version >= 100508018L) {
             // 手势的 UP 派发后立即复位；提前复位会使后续 MOVE/UP 的输入会话校验失效。
             if (typing && VirtualKeys.swipeLeftDelete(::finish)) return true
-            Speaker.speak("未能清空候选")
-            return false
         }
         val dispatched = when {
             assoc -> VirtualKeys.clickCandidateEnding() || closeAssociationFallback()
-            version in ConfigSpec.SUPPORTED_VERSIONS ->
+            else ->
                 (typing && clearLegacyComposing() != null) || finishPreeditOnly() ||
                     (typing && ic()?.let { it.setComposingText("", 1) && it.finishComposingText() } == true)
-            else -> false
         }
         if (!dispatched) { Speaker.speak(if (assoc) "未能清除联想" else "未能清空候选"); return false }
         finish()
@@ -192,72 +189,131 @@ object KeyboardOps {
         }
     }
 
-    /**
-     * 发送（1.2.1 重做）。
-     *
-     * 老版本先去键盘上找名字叫“发送”的键——豆包只有开了“回车键发送消息”、
-     * 并且输入框支持发送时，回车键才会画成“发送”，不然就找不到，发送手势直接哑火（Bug4）；
-     * 换一种输入框（搜索框、聊天框）行为又不一样，还得靠用户自己配关键词。
-     *
-     * 现在按“应用自己的发送”优先，完全不看豆包的设置：
-     * 1. 编辑框声明的回车动作（IME_ACTION_SEND/GO/SEARCH/DONE）→ 直接 [InputConnection.performEditorAction]，
-     *    这是应用自己实现的“发送”，和豆包怎么画回车键没有关系；
-     * 2. 没声明动作（微信、QQ 这类常见）就先试一次 IME_ACTION_SEND，认的应用会照发；
-     * 3. 再退到键盘上按关键词找发送键（用户自定义的“发送、发送键”之类）；
-     * 4. 最后才是普通回车，并且看编辑框有没有变化来判断到底发出去没有（Bug7：不再依赖回车键发送开关）。
-     */
-    /**
-     * 豆包自己的发送。
-     *
-     * 反编译 1.5.5 核出来的入口（都在 KeyboardJni 里，PUBLIC STATIC，非 native）：
-     * - `doSendAction()`：回车/发送键走的就是它，按 mCurrentEditboxAction（编辑框声明的回车动作）
-     *   自己决定是发送、搜索还是换行，B 站那种要拦的也由它拦；
-     * - `doToolbarSendAction()`：工具栏“发送”按钮走它，语音面板发送时会直接 performEditorAction(4)。
-     *
-     * 调用它等于“用户按了豆包的回车/发送键”，不需要“回车键发送消息”这个开关，
-     * 也不依赖编辑框有没有画成“发送”两个字。
-     */
-    /**
-     * 调豆包自己的发送 —— 就是工具栏上那个"发送"按钮按下去走的路。
-     *
-     * 反编译核对（豆包 1.5.5，`KeyboardJni`）：
-     * 工具栏按钮的点击处理是 `IdleClickHandler` → `getCurrentEnterType()` →
-     * `shouldUseVoicePanelSendAction()` → **`doToolbarSendAction()`**，它内部再按
-     * `mCurrentEditboxAction` 走 `performEditorAction` / `sendDownUpKeyEvents`，
-     * 还会顺手把工具栏的撤销按钮点亮。所以顺序必须是 doToolbarSendAction 优先。
-     *
-     * `doSendAction()` 是"编辑框那边的动作"版本（不带工具栏的收尾），作为第二选择。
-     * 两个都是公开静态方法，不需要键盘上真有一个发送键，也不需要回车。
-     */
-    private fun doubaoSend(): Boolean {
-        val c = JniHooks.jniClass ?: return false
-        // 先定位一个签名匹配的入口；调用后即使抛异常，也不再尝试另一个，避免重复发送。
-        val m = arrayOf("doToolbarSendAction", "doSendAction").firstNotNullOfOrNull {
-            de.robv.android.xposed.XposedHelpers.findMethodExactIfExists(c, it)
-        } ?: return false
-        return try { m.invoke(null); true } catch (t: Throwable) { L.hookError("KeyboardOps.send", t); false }
+    /** null 表示由编辑框的原有删除逻辑处理。进入候选分支后，直接模拟点击键盘上的“删除”键，行为与手动按删除键一致。 */
+    fun deleteCandidateLetter(): Boolean? {
+        if (MicrosoftShuangpin.hasPendingZeroO()) return MicrosoftShuangpin.onDelete()
+        if (Candidates.isAssociative) return clearCandidate()
+        val typing = Candidates.engineTyping()
+        if (!Candidates.composing && typing != true) return null
+        if (typing == false) return false // 候选快照可能尚未反映组字结束
+        return try {
+            Candidates.exitSingleMode()
+            Candidates.cancelCommit()
+            VirtualKeys.pressCandidateDelete()
+        } catch (t: Throwable) {
+            L.hookError("KeyboardOps.deleteCandidateLetter", t)
+            false
+        }
     }
 
-    fun send(announce: Boolean = true): Boolean {
-        if (!A11yState.recording) return false
-        if (!doubaoSend()) {
-            Speaker.speak("当前豆包版本无法执行发送，请使用应用自己的发送按钮")
+    private var pendingSend: Any? = null
+
+    fun cancelPendingSend() { pendingSend = null }
+
+    /** 仅当豆包当前回车类型明确为发送/搜索/前往时才调用豆包发送入口，避免在普通多行框打出多余换行。 */
+    private fun dispatchHostSend(): Boolean {
+        val c = JniHooks.jniClass ?: return false
+        val enterType = runCatching {
+            val type = de.robv.android.xposed.XposedHelpers.findMethodExactIfExists(c, "getCurrentEnterType")
+            (type?.invoke(null) as? Enum<*>)?.name
+        }.getOrNull()
+        if (enterType != "kIME_ACTION_SEND" && enterType != "kIME_ACTION_SEARCH" && enterType != "kIME_ACTION_GO") {
             return false
         }
-        if (announce) Speaker.speak("已发送")
-        return true
+        val method = de.robv.android.xposed.XposedHelpers.findMethodExactIfExists(c, "doToolbarSendAction")
+            ?: return false
+        return try {
+            method.invoke(null) != false
+        } catch (t: Throwable) {
+            L.hookError("KeyboardOps.dispatchHostSend", t)
+            false
+        }
     }
 
-    /** 显式动作：只调用一次发送入口，然后收起；不声称服务端已收到消息。 */
-    fun sendAndHide(): Boolean {
-        if (!send(announce = false)) return false
-        val hidden = hide(announce = false)
-        if (hidden && !Config.b("announceHide")) {
-            Speaker.speak("已发送，键盘已收起")
-        } else {
-            Speaker.speak("已发送")
+    /** 仅检查光标两侧是否有字。两侧都空时还要排除“全文被选中”。 */
+    private fun draftEmpty(c: InputConnection): Boolean? {
+        if (!InputPrivacy.mayRead() || InputPrivacy.isCurrentPassword()) return null
+        val before = c.getTextBeforeCursor(1, 0) ?: return null
+        if (before.isNotEmpty()) return false
+        val after = c.getTextAfterCursor(1, 0) ?: return null
+        if (after.isNotEmpty()) return false
+        return Candidates.editorSelectionEmpty ?: true
+    }
+
+    /** 发送动作：兼容聊天框发送与搜索/前往；不误触发“完成”收起键盘，不在不支持发送的框打出换行，失败报“发送失败”且不收起键盘。 */
+    private fun send(hideAfter: Boolean): Boolean {
+        if (pendingSend != null) return true
+        val initialIc = ic() ?: return false
+        val token = Any()
+        pendingSend = token
+        fun failure() {
+            cancelPendingSend()
+            Speaker.unmute()
+            Sound.play("boundary")
+            Speaker.speak("发送失败")
         }
-        return hidden
+        fun success() {
+            cancelPendingSend()
+            val hidden = hideAfter && FullscreenMode.active && hide(announce = false)
+            Sound.play("gesture")
+            if (Config.b("fsSpeakAction")) {
+                Speaker.speak(if (hidden && !Config.b("announceHide")) "已发送，键盘已收起" else "已发送")
+            }
+        }
+        var isNavAction = false
+        fun verify(attempt: Int) {
+            if (pendingSend !== token) return
+            try {
+                val curIc = ic()
+                val curInfo = service()?.currentInputEditorInfo
+                // 搜索/前往动作触发页面跳转导致失去输入框，视为成功
+                if (isNavAction && (curIc == null || curInfo == null || curInfo.inputType == 0 || !FullscreenMode.active)) {
+                    success()
+                    return
+                }
+                if (curIc != null && draftEmpty(curIc) == true) {
+                    success()
+                } else if (curIc != null && FullscreenMode.active && attempt < 3) {
+                    main.postDelayed({ verify(attempt + 1) }, 220L)
+                } else {
+                    failure()
+                }
+            } catch (t: Throwable) { L.hookError("KeyboardOps.verifySend", t); failure() }
+        }
+        main.post {
+            if (pendingSend !== token) return@post
+            try {
+                val curIc = ic()
+                val info = service()?.currentInputEditorInfo
+                if (curIc == null || curIc !== initialIc || !A11yState.recording || !FullscreenMode.active) {
+                    cancelPendingSend()
+                    return@post
+                }
+                if (info == null || Candidates.composing || Candidates.engineTyping() == true || draftEmpty(curIc) == true) {
+                    failure()
+                    return@post
+                }
+                val noEnterAction = (info.imeOptions and android.view.inputmethod.EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+                val imeAction = info.imeOptions and android.view.inputmethod.EditorInfo.IME_MASK_ACTION
+                val explicitAction = when {
+                    info.actionId != 0 -> info.actionId
+                    !noEnterAction && (imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_SEND ||
+                        imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH ||
+                        imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_GO) -> imeAction
+                    else -> null
+                }
+                isNavAction = explicitAction == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH ||
+                    explicitAction == android.view.inputmethod.EditorInfo.IME_ACTION_GO
+                // 不对明确带 NO_ENTER_ACTION 且豆包自身也不认发送的框强发 IME_ACTION_SEND，
+                // 否则 Android TextView 默认兜底会直接收起键盘却发不出消息（如淘宝客服框）。
+                val dispatched = when {
+                    explicitAction != null -> curIc.performEditorAction(explicitAction) || dispatchHostSend()
+                    else -> dispatchHostSend()
+                }
+                if (dispatched) main.postDelayed({ verify(1) }, 150L) else failure()
+            } catch (t: Throwable) { L.hookError("KeyboardOps.send", t); failure() }
+        }
+        return true
     }
 
     /** 返回：先收起豆包自己开着的面板（菜单、剪贴板、常用语），都没有就收起键盘 */
@@ -612,8 +668,8 @@ object KeyboardOps {
         when (a) {
             ConfigSpec.ACT_COMMIT -> commit()
             ConfigSpec.ACT_CLEAR_CANDIDATE -> clearCandidate()
-            ConfigSpec.ACT_SEND -> send()
-            ConfigSpec.ACT_SEND_AND_HIDE -> sendAndHide()
+            ConfigSpec.ACT_SEND -> send(hideAfter = false)
+            ConfigSpec.ACT_SEND_AND_HIDE -> send(hideAfter = true)
             ConfigSpec.ACT_SWITCH_SCREEN -> FullscreenMode.toggleScreenMode()
             ConfigSpec.ACT_HIDE -> hide()
             ConfigSpec.ACT_BACK -> back()

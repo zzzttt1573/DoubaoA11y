@@ -14,9 +14,9 @@ $xposed = Get-ChildItem "$cache/de.robv.android.xposed/api/82" -Recurse -Filter 
     Select-Object -First 1 -ExpandProperty FullName
 $classpath = "$classes;$stdlib;$SdkRoot/platforms/android-35/android.jar;$xposed"
 $out = (New-Item -ItemType Directory -Force -Path (Join-Path $root 'build/status-checks')).FullName
-& "$JdkRoot/bin/javac.exe" --release 17 -encoding UTF-8 -cp $classpath -d $out "$PSScriptRoot/HomeStatusCheck.java" "$PSScriptRoot/Batch3Check.java"
+& "$JdkRoot/bin/javac.exe" --release 17 -encoding UTF-8 -cp $classpath -d $out "$PSScriptRoot/HomeStatusCheck.java" "$PSScriptRoot/Batch3Check.java" "$PSScriptRoot/LayoutPresetCheck.java"
 if ($LASTEXITCODE -ne 0) { throw 'Could not compile status checks' }
-foreach ($test in 'HomeStatusCheck', 'Batch3Check') {
+foreach ($test in 'HomeStatusCheck', 'Batch3Check', 'LayoutPresetCheck') {
     & "$JdkRoot/bin/java.exe" -cp "$out;$classpath" $test
     if ($LASTEXITCODE -ne 0) { throw "$test failed" }
 }

@@ -34,6 +34,8 @@ object ConfigSpec {
     const val ACTION_CONFIG = "io.github.doubaoa11y.CONFIG"
     const val EXTRA_CMD = "cmd"
     const val CMD_STATUS = "status"
+    const val CMD_LAYOUT_PRESET_CHECK = "layoutPresetCheck"
+    const val CMD_LAYOUT_PRESET_APPLY = "layoutPresetApply"
     const val CMD_DUMP = "dump"
     const val CMD_RESET = "reset"
     const val CMD_EDIT_ADD = "editAdd"

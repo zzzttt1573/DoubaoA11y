@@ -928,7 +928,9 @@ class GestureLayer(ctx: Context) : View(ctx) {
                 Sound.play("boundary")
                 Speaker.unmute()
                 if (Config.b("fsHaptic")) Haptic.tick(2)
-                Speaker.speak(if (navOption && EditOptions.size == 0) "没有可用的编辑菜单项" else GestureMap.failHint(action))
+                Speaker.speak(if (navOption && EditOptions.size == 0) "没有可用的编辑菜单项" else GestureMap.failHint(effectiveAction ?: action))
+            } else if (effectiveAction == ConfigSpec.ACT_SEND || effectiveAction == ConfigSpec.ACT_SEND_AND_HIDE) {
+                // 发送请求已排队，核对结果后由 KeyboardOps 播报并播放反馈音。
             } else if (ownFeedback) {
                 // 动作已自行播放失败/延后核验反馈，外层不再补响成功音
             } else if (effectiveAction == ConfigSpec.ACT_VOICE && KeyboardOps.isVoiceActive()) {

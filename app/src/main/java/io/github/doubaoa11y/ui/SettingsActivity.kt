@@ -2,6 +2,7 @@ package io.github.doubaoa11y.ui
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import io.github.doubaoa11y.patch.ApkPatcher
 import io.github.doubaoa11y.SettingsProvider
 import io.github.doubaoa11y.ModuleRuntime
@@ -22,6 +23,8 @@ import android.widget.TextView
 import android.widget.Toast
 import io.github.doubaoa11y.ConfigSpec
 import io.github.doubaoa11y.ConfigSpec.Group
+import io.github.doubaoa11y.LayoutPreset
+import io.github.doubaoa11y.LayoutPresetSession
 
 /**
  * 模块设置页。首页放状态、更新和几个入口，每个入口是单独一页（同一个 Activity，用 page 区分）。
@@ -29,6 +32,7 @@ import io.github.doubaoa11y.ConfigSpec.Group
  */
 class SettingsActivity : Activity() {
     companion object {
+        private val layoutSession = LayoutPresetSession()
         const val EXTRA_PAGE = "page"
         const val HOME = "home"
         const val INPUT = "input"
@@ -72,6 +76,9 @@ class SettingsActivity : Activity() {
     val currentPage: String get() = page
     private var pausedOnce = false
     private var resumed = false
+    private val layoutPreset = LayoutPresetDialog(this, layoutSession)
+    private var statusDialog: Dialog? = null
+    private var dismissedAbnormalText: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -94,8 +101,24 @@ class SettingsActivity : Activity() {
 
     override fun onPause() {
         resumed = false
+        layoutPreset.invalidate()
         pausedOnce = true
         super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && resumed && page == HOME) layoutPreset.onFocus()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        layoutSession.startPage()
+    }
+
+    override fun onStop() {
+        layoutSession.stopPage(isChangingConfigurations)
+        super.onStop()
     }
 
     override fun onResume() {
@@ -107,10 +130,15 @@ class SettingsActivity : Activity() {
             build()
         }
         // 使用须知还没同意时先不查状态，免得读屏读状态盖过须知
-        if (page == HOME && Disclaimer.agreed(this)) send(ConfigSpec.CMD_STATUS)
+        if (page == HOME && Disclaimer.agreed(this)) {
+            dismissedAbnormalText = null
+            send(ConfigSpec.CMD_STATUS)
+        }
     }
 
     override fun onDestroy() {
+        dismissStatusDialog()
+        layoutPreset.detach()
         statusProbes.begin()
         Updater.detach(this)
         AppStorage.detach(this)
@@ -238,7 +266,10 @@ class SettingsActivity : Activity() {
         fix.visibility = View.GONE
         fixButton = fix
         root.addView(fix)
-        root.addView(button("刷新模块状态") { send(ConfigSpec.CMD_STATUS) })
+        root.addView(button("刷新模块状态") {
+            dismissedAbnormalText = null
+            send(ConfigSpec.CMD_STATUS)
+        })
 
         val progress = info("").apply { visibility = View.GONE }
         root.addView(progress)
@@ -268,7 +299,8 @@ class SettingsActivity : Activity() {
         }
     }
 
-    internal data class StatusReceipt(val kind: HomeStatusPolicy.ReceiptKind, val message: String = "", val extras: Bundle? = null) {
+    internal data class StatusReceipt(val kind: HomeStatusPolicy.ReceiptKind, val message: String = "",
+                                      val extras: Bundle? = null, val freshForLayout: Boolean = false) {
         fun forPolicy() = HomeStatusPolicy.Receipt(
             kind, message, (extras?.get("moduleVersion") as? Int)?.takeIf { it >= 0 },
             ModuleRuntime.fromWire(extras?.getString(ModuleRuntime.EXTRA)), extras?.get("active") as? Boolean
@@ -297,7 +329,88 @@ class SettingsActivity : Activity() {
         val action = decision.action
         if (action == null || action == HomeStatusPolicy.Action.RETRY) hideFix()
         else showFix(action.label) { performStatusAction(decision) }
-        Updater.afterUpdate(this, decision) { performStatusAction(decision) }
+        val runtime = receipt.forPolicy()
+        val normalRunning = runtime.kind == HomeStatusPolicy.ReceiptKind.SUCCESS &&
+            decision.warning == null && decision.action == null &&
+            runtime.version == ConfigSpec.MODULE_VERSION_CODE &&
+            (runtime.active == true || !prefs.getBoolean("moduleOn", true))
+        if (normalRunning) {
+            dismissedAbnormalText = null
+            dismissStatusDialog()
+            Updater.afterUpdate(this, decision) { performStatusAction(decision) }
+            if (decision.conclusive && runtime.active == true && receipt.freshForLayout) {
+                layoutPreset.connected(installed.versionCode)
+            }
+        } else {
+            if (decision.conclusive) prefs.edit().putInt("lastVersionCode", ConfigSpec.MODULE_VERSION_CODE).apply()
+            if (dismissedAbnormalText != decision.text && !Updater.showing(this) && Disclaimer.agreed(this)) {
+                showAbnormalStatusDialog(decision)
+            }
+        }
+    }
+
+    private fun dismissStatusDialog() {
+        runCatching { statusDialog?.dismiss() }
+        statusDialog = null
+    }
+
+    private fun showAbnormalStatusDialog(decision: HomeStatusPolicy.Decision) {
+        if (isFinishing || isDestroyed || !resumed || page != HOME) return
+        dismissStatusDialog()
+        val d = Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar_Fullscreen)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad * 2, pad * 3, pad * 2, pad * 2)
+        }
+        val titleText = if (decision.warning != null) "模块版本不一致" else "模块尚未正常运行"
+        box.addView(TextView(this).apply {
+            text = titleText
+            textSize = 22f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            isFocusable = true
+            setPadding(0, 0, 0, pad)
+            if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+        })
+        box.addView(TextView(this).apply {
+            text = decision.text
+            textSize = 17f
+            isFocusable = true
+            setPadding(0, 0, 0, pad * 2)
+        })
+        val action = decision.action
+        if (action != null) {
+            box.addView(button(action.label) {
+                dismissedAbnormalText = decision.text
+                dismissStatusDialog()
+                performStatusAction(decision)
+            })
+        }
+        if (action == null || action != HomeStatusPolicy.Action.RETRY) {
+            box.addView(button("重新检测") {
+                dismissedAbnormalText = null
+                dismissStatusDialog()
+                send(ConfigSpec.CMD_STATUS)
+            })
+        }
+        box.addView(button("返回首页") {
+            dismissedAbnormalText = decision.text
+            dismissStatusDialog()
+        })
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(box)
+        }
+        d.setContentView(scroll)
+        d.setCancelable(true)
+        d.setOnCancelListener {
+            dismissedAbnormalText = decision.text
+            if (statusDialog === d) statusDialog = null
+        }
+        d.setOnDismissListener {
+            if (statusDialog === d) statusDialog = null
+        }
+        statusDialog = d
+        d.show()
     }
 
     private fun performStatusAction(decision: HomeStatusPolicy.Decision) {
@@ -615,7 +728,9 @@ class SettingsActivity : Activity() {
     private fun sendCommand(cmd: String?, callback: ((StatusReceipt) -> Unit)?) {
         val homeQuery = status != null && cmd == ConfigSpec.CMD_STATUS
         val sequence = if (homeQuery) statusProbes.begin() else 0L
+        val layoutDeadline = android.os.SystemClock.elapsedRealtime() + LayoutPreset.TIMEOUT
         if (homeQuery) {
+            layoutPreset.invalidate()
             hideFix()
             status?.text = HomeStatusPolicy.QUERYING
         }
@@ -665,7 +780,9 @@ class SettingsActivity : Activity() {
                         ConfigSpec.CMD_RESET -> "已恢复默认。${resultData.orEmpty()}"
                         else -> resultData.orEmpty()
                     }
-                    deliver(StatusReceipt(HomeStatusPolicy.ReceiptKind.SUCCESS, message, extras))
+                    val fresh = homeQuery && extras?.getLong(SettingsProvider.REQUEST_ID, -1) == requestId &&
+                        android.os.SystemClock.elapsedRealtime() < layoutDeadline
+                    deliver(StatusReceipt(HomeStatusPolicy.ReceiptKind.SUCCESS, message, extras, fresh))
                 }
             }, null, RESULT_CANCELED, null, null)
         } catch (t: Throwable) {

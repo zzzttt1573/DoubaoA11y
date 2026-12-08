@@ -334,6 +334,13 @@ object ServiceHooks {
             override fun onReceive(context: Context, intent: Intent) {
                 try {
                     val cmd = intent.getStringExtra(ConfigSpec.EXTRA_CMD)
+                    if (cmd == ConfigSpec.CMD_LAYOUT_PRESET_CHECK || cmd == ConfigSpec.CMD_LAYOUT_PRESET_APPLY) {
+                        if (isOrderedBroadcast) {
+                            setResultExtras(NativeLayoutPreset.handle(ctx, intent))
+                            resultCode = Activity.RESULT_OK
+                        }
+                        return
+                    }
                     if (cmd == ConfigSpec.CMD_NATIVE_BACKUP || cmd == ConfigSpec.CMD_NATIVE_RESTORE ||
                         (cmd == ConfigSpec.CMD_LOG_SAVE && !intent.getStringExtra(ConfigSpec.EXTRA_NATIVE_TOKEN).isNullOrEmpty())) {
                         val token = intent.getStringExtra(ConfigSpec.EXTRA_NATIVE_TOKEN).orEmpty()

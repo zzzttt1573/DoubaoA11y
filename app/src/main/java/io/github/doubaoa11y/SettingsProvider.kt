@@ -23,6 +23,10 @@ class SettingsProvider : ContentProvider() {
         val p = ctx.getSharedPreferences(ConfigSpec.SETTINGS_PREFS, Context.MODE_PRIVATE)
         ConfigSpec.migrateInput(p)
         return when (method) {
+            "consumeLayoutRequest" -> Bundle().apply {
+                val mask = consumeLayoutRequest(arg)
+                putInt(LayoutPreset.MASK, if (p.getBoolean("moduleOn", true)) mask else -1)
+            }
             "dump" -> Bundle().apply {
                 for (i in ConfigSpec.items) putBoolean(i.key, p.getBoolean(i.key, i.default))
                 for (i in ConfigSpec.intItems) putInt(i.key, p.getInt(i.key, i.default))
@@ -281,6 +285,31 @@ class SettingsProvider : ContentProvider() {
     companion object {
         val URI: Uri = Uri.parse("content://${ConfigSpec.SETTINGS_AUTHORITY}/config")
         const val REQUEST_ID = "configRequestId"
+        // 广播接收器对外可见。只有模块首页能签发请求，豆包通过受 UID 保护的 Provider
+        // 一次性领取真实的勾选项；广播本身不能授权写入。
+        private var layoutToken: String? = null
+        private var layoutMask = 0
+        private var layoutUntil = 0L
+
+        @Synchronized
+        internal fun issueLayoutRequest(mask: Int): String {
+            require(mask in 0..LayoutPreset.ALL)
+            layoutMask = mask
+            layoutUntil = android.os.SystemClock.elapsedRealtime() + LayoutPreset.TIMEOUT
+            return java.util.UUID.randomUUID().toString().also { layoutToken = it }
+        }
+
+        @Synchronized
+        internal fun cancelLayoutRequest(token: String?) {
+            if (layoutToken == token) layoutToken = null
+        }
+
+        @Synchronized
+        private fun consumeLayoutRequest(token: String?): Int {
+            if (token == null || token != layoutToken) return -1
+            layoutToken = null
+            return if (android.os.SystemClock.elapsedRealtime() < layoutUntil) layoutMask else -1
+        }
         private var sequence = 0L
         private var pendingUpperOn: Boolean? = null
         private var pendingUpperMode: Int? = null

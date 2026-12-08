@@ -326,6 +326,23 @@ object Config {
         false
     }
 
+    /** 推荐工具栏的开关和顺序是一份配置，两端各用一次提交保存。 */
+    internal fun savePresetToolbar(ctx: Context, order: String, enabled: Set<String>) {
+        val edit = checkNotNull(prefs).edit()
+        val bundle = android.os.Bundle()
+        for (key in ConfigSpec.TOOLBAR_TOGGLE_KEYS) {
+            val value = key in enabled
+            bundle.putBoolean(key, value)
+            edit.putBoolean(key, value).remove("dirty_$key")
+        }
+        bundle.putString("toolbarCustomOrder", order)
+        edit.putString("toolbarCustomOrder", order).remove("dirty_toolbarCustomOrder")
+        check(ctx.contentResolver.call(PUSH_URI, "setToolbar", null, bundle)?.getBoolean("saved") == true)
+        check(edit.commit())
+        for (key in ConfigSpec.TOOLBAR_TOGGLE_KEYS) values[key] = key in enabled
+        strs["toolbarCustomOrder"] = order
+    }
+
     fun clearDirty(key: String) {
         try {
             prefs?.edit()?.putBoolean("dirty_$key", false)?.apply()
