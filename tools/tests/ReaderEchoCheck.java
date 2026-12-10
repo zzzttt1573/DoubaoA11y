@@ -156,7 +156,8 @@ public final class ReaderEchoCheck {
         check("你好已复制".equals(GestureSpeechFormat.INSTANCE.copied("你好", 2)));
         check("你好已剪切".equals(GestureSpeechFormat.INSTANCE.cut("你好", 2)));
         check("你好已粘贴".equals(GestureSpeechFormat.INSTANCE.pasted("你好", 2)));
-        check("10个字已清空".equals(GestureSpeechFormat.INSTANCE.cleared(10)));
+        check("你好已清空".equals(GestureSpeechFormat.INSTANCE.cleared("你好")));
+        check("已清空".equals(GestureSpeechFormat.INSTANCE.cleared("")));
 
         // RapidMoveDetector：正常逐字滑动不抢麦，极速连滑（<=150ms）才补念最后一格
         RapidMoveDetector rapid = new RapidMoveDetector(150L);

@@ -202,7 +202,7 @@ object GestureSpeechFormat {
     fun copied(text: String, count: Int): String = if (text.isEmpty()) "已复制" else "${text}已复制"
     fun cut(text: String, count: Int): String = if (text.isEmpty()) "已剪切" else "${text}已剪切"
     fun pasted(text: String, count: Int): String = if (text.isEmpty()) "已粘贴" else "${text}已粘贴"
-    fun cleared(count: Int): String = if (count > 0) "${count}个字已清空" else "已清空"
+    fun cleared(text: String): String = if (text.isEmpty()) "已清空" else "${text}已清空"
 }
 
 /**
