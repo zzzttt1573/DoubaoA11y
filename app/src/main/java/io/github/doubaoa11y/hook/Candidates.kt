@@ -169,7 +169,7 @@ object Candidates {
         }
         val j = JniHooks.jni()
         val method = if (!touched && j != null && ServiceHooks.hostVersion in io.github.doubaoa11y.ConfigSpec.SUPPORTED_VERSIONS &&
-            ServiceHooks.hostVersion != 100508018L && !isAssociative && (i > 0 || singleMode) &&
+            ServiceHooks.hostVersion < 100508018L && !isAssociative && (i > 0 || singleMode) &&
             (!singleMode || (engineIdsKnown && engineIdx.count { it == id.engineIndex } == 1)))
             de.robv.android.xposed.XposedHelpers.findMethodExactIfExists(j.javaClass, "selectCand", Int::class.javaPrimitiveType!!)
         else null
@@ -759,24 +759,35 @@ object Candidates {
                     navigated = false
                     selectionLost = false
                     sel = 0
-                    VirtualKeys.clearCandidateHighlight()
+                    if (origin.isAssociative() && Config.b("fsAssociateCandidate") && list.isNotEmpty() && hostPositions.isNotEmpty()) {
+                        VirtualKeys.scrollCandidateBarTo(hostPositions[0], list[0])
+                    } else {
+                        VirtualKeys.clearCandidateHighlight()
+                    }
                 } else {
                     selectionLost = navigated
                     sel = 0
-                    VirtualKeys.clearCandidateHighlight()
+                    if (origin.isAssociative() && Config.b("fsAssociateCandidate") && list.isNotEmpty() && hostPositions.isNotEmpty()) {
+                        VirtualKeys.scrollCandidateBarTo(hostPositions[0], list[0])
+                    } else {
+                        VirtualKeys.clearCandidateHighlight()
+                    }
                 }
             }
         }
         FullscreenMode.onCandidateStateChanged(if (origin.isAssociative()) "联想候选" else "候选快照")
-        if (singleMode || origin.isAssociative()) {
-            // 纯联想态不再自动朗读联想首项，避免确认候选后多念一句干扰输入
+        if (singleMode) {
+            return
+        }
+        if (origin.isAssociative() && !Config.b("fsAssociateCandidate")) {
+            // 未开启候选手势选联想时，纯联想态不自动朗读联想首项，避免确认候选后多念一句干扰输入
             return
         }
         if (waiting != null && py == oldPy) return
-        if (!VirtualKeys.enabled || !Config.b("speakCandidate")) return
+        if (!VirtualKeys.enabled || (!origin.isAssociative() && !Config.b("speakCandidate"))) return
         if (android.os.SystemClock.uptimeMillis() < suppressSpeakUntil) return
         val first = list.firstOrNull { it.isNotBlank() } ?: return
-        val key = "$py|$first"
+        val key = if (origin.isAssociative()) "assoc|$first" else "$py|$first"
         if (key == last) return
         last = key
         val text = CharWords.candidate(first)
@@ -786,15 +797,16 @@ object Candidates {
             L.i("已摸到下一个键，不读候选「$first」")
             return
         }
+        val tag = if (origin.isAssociative()) "联想候选" else "候选"
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            L.i("朗读候选「$first」（py=$py）")
+            L.i("朗读${tag}「$first」（py=$py）")
             Speaker.speak(text)
         } else {
             main.postAtTime({
                 if (android.os.SystemClock.uptimeMillis() < suppressSpeakUntil) return@postAtTime
-                if (VirtualKeys.movedOnSinceTap()) L.i("已摸到下一个键，不读候选「$first」")
+                if (VirtualKeys.movedOnSinceTap()) L.i("已摸到下一个键，不读${tag}「$first」")
                 else {
-                    L.i("朗读候选「$first」（py=$py）")
+                    L.i("朗读${tag}「$first」（py=$py）")
                     Speaker.speak(text)
                 }
             }, token, android.os.SystemClock.uptimeMillis())

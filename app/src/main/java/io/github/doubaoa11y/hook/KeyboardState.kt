@@ -106,6 +106,7 @@ object KeyboardState {
     /** 键盘弹出时（可选）读当前键盘 */
     fun onShown() {
         hideSaidAt = 0L
+        suppressNextHideUntil = 0L
         if (shownSaid) {
             L.i("键盘没真正收起过，不重复读键盘类型")
             return
@@ -116,13 +117,24 @@ object KeyboardState {
     }
 
     private var hideSaidAt = 0L
+    @Volatile
+    private var suppressNextHideUntil = 0L
+
+    /** 供“发送并收起键盘”抑制紧随其后的“键盘已收起”提示，只保留“已发送”。 */
+    fun suppressNextHide(ms: Long = 1500L) {
+        suppressNextHideUntil = SystemClock.uptimeMillis() + ms
+    }
 
     /** 键盘收起时（可选）提示；立即读，不等。同一次收起几处都会调到，只读一次 */
     fun onHidden() {
         main.removeCallbacksAndMessages(token)
         shownSaid = false
-        if (!VirtualKeys.enabled || !Config.b("announceHide")) return
         val now = SystemClock.uptimeMillis()
+        if (now < suppressNextHideUntil) {
+            suppressNextHideUntil = 0L
+            return
+        }
+        if (!VirtualKeys.enabled || !Config.b("announceHide")) return
         if (now - hideSaidAt < 1500) return
         hideSaidAt = now
         Speaker.speak("键盘已收起")

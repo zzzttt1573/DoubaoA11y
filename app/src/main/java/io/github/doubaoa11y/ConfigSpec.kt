@@ -20,6 +20,7 @@ object ConfigSpec {
         100506012L to "1.5.6",
         100507010L to "1.5.7",
         100508018L to "1.5.8",
+        100509018L to "1.5.9",
     )
     val SUPPORTED_NAMES: String get() = SUPPORTED_VERSIONS.values.joinToString("、")
 
@@ -462,6 +463,7 @@ object ConfigSpec {
         ACT_NEXT_CLIPBOARD to "下一个剪贴板（双击上屏）",
         ACT_SEND to "执行发送",
         ACT_SEND_AND_HIDE to "发送并收起键盘",
+        ACT_ENTER to "换行",
         ACT_HIDE to "收起键盘",
         ACT_TOGGLE_FULLSCREEN to "临时关闭上半屏手势",
         ACT_SWITCH_SCREEN to "切换上半屏模式",

@@ -177,7 +177,11 @@ object ServiceHooks {
         guarded("EditOptions.reset") { EditOptions.reset() }
         guarded("EditActions.onWindowHidden") { EditActions.onWindowHidden() }
         guarded("ClipboardNav.onKeyboardHidden") { ClipboardNav.onKeyboardHidden() }
-        guarded("Speaker.stop") { Speaker.stop() }
+        if (android.os.SystemClock.uptimeMillis() >= skipStopSpeechOnNextHideUntil) {
+            guarded("Speaker.stop") { Speaker.stop() }
+        } else {
+            skipStopSpeechOnNextHideUntil = 0L
+        }
         guarded("KeyboardOps.resetVoice") { KeyboardOps.resetVoice() }
         guarded("Voice.onInputEnd") { Voice.onInputEnd() }
         guarded("Candidates.reset") { Candidates.editorChanged() }
@@ -205,6 +209,15 @@ object ServiceHooks {
             pendingHide = null
             if (!windowShown) guarded(from) { KeyboardState.onHidden() }
         }.also { main.postDelayed(it, 80) }
+    }
+
+    @Volatile
+    private var skipStopSpeechOnNextHideUntil = 0L
+
+    /** 发送并收起键盘时跳过本次收起播报与打断，确保只完整播报“已发送”。 */
+    fun suppressHideSpeechOnce(ms: Long = 1500L) {
+        skipStopSpeechOnNextHideUntil = android.os.SystemClock.uptimeMillis() + ms
+        KeyboardState.suppressNextHide(ms)
     }
 
     private fun cancelHide(from: String) {

@@ -123,7 +123,15 @@ object FullscreenTouch {
 
         // ---- 键盘区 ----
         if (Config.typeMode == ConfigSpec.TYPE_DOUBLE_TAP) return false
-        if (ev.pointerCount >= 2 || twoDown) return twoFinger(root, ev)
+        if (ev.pointerCount >= 2 || twoDown) {
+            if (!twoDown && Candidates.hasCandidates()) {
+                // 有候选词时禁止键盘区触发双指手势，防止快打重叠误触
+                cancelTwoTap()
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) region = NONE
+                return true
+            }
+            return twoFinger(root, ev)
+        }
 
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             region = NONE

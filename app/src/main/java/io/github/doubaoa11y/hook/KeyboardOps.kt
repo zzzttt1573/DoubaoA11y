@@ -210,16 +210,9 @@ object KeyboardOps {
 
     fun cancelPendingSend() { pendingSend = null }
 
-    /** 仅当豆包当前回车类型明确为发送/搜索/前往时才调用豆包发送入口，避免在普通多行框打出多余换行。 */
+    /** 调用豆包原生工具栏发送入口（兼容回车键非发送的聊天框，如 QQ）；实际是否发送成功由后续草稿核验决定。 */
     private fun dispatchHostSend(): Boolean {
         val c = JniHooks.jniClass ?: return false
-        val enterType = runCatching {
-            val type = de.robv.android.xposed.XposedHelpers.findMethodExactIfExists(c, "getCurrentEnterType")
-            (type?.invoke(null) as? Enum<*>)?.name
-        }.getOrNull()
-        if (enterType != "kIME_ACTION_SEND" && enterType != "kIME_ACTION_SEARCH" && enterType != "kIME_ACTION_GO") {
-            return false
-        }
         val method = de.robv.android.xposed.XposedHelpers.findMethodExactIfExists(c, "doToolbarSendAction")
             ?: return false
         return try {
@@ -254,10 +247,13 @@ object KeyboardOps {
         }
         fun success() {
             cancelPendingSend()
-            val hidden = hideAfter && FullscreenMode.active && hide(announce = false)
+            if (hideAfter && FullscreenMode.active) {
+                ServiceHooks.suppressHideSpeechOnce()
+                hide(announce = false)
+            }
             Sound.play("gesture")
             if (Config.b("fsSpeakAction")) {
-                Speaker.speak(if (hidden && !Config.b("announceHide")) "已发送，键盘已收起" else "已发送")
+                Speaker.speak("已发送")
             }
         }
         var isNavAction = false

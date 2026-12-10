@@ -225,7 +225,7 @@ object Panels {
         fun attempt(): Boolean {
             if (gen != pendingFocusGen || !panel.isShown) return true
             if (panel.javaClass.simpleName == "ToolboxKeyboardView") {
-                ToolboxPager.focusFirst(panel)
+                ToolboxPager.focusInitial(panel)
                 return true
             }
             val target = findFirstContentItem(panel) ?: return false

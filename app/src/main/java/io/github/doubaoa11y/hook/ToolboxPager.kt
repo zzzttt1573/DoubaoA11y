@@ -91,8 +91,9 @@ object ToolboxPager {
         info.contentDescription = t
     }
 
-    /** 让小圆点进到读屏的焦点列表里：容器本身算一个控件，里面的圆点不单独算 */
+    /** 让小圆点进到读屏的焦点列表里：容器本身算一个控件，里面的圆点不单独算；同时挂载页头“无障碍设置”按钮 */
     fun prepare(panel: View) {
+        ModuleEntries.attachToolboxSettings(panel)
         val ind = findIndicator(panel) ?: return
         val (cur, count) = pageInfo(panel) ?: return
         if (count <= 1) return
@@ -145,6 +146,40 @@ object ToolboxPager {
             } catch (t: Throwable) {
                 L.hookError("ToolboxPager.scheduleFocusFirst", t)
             }
+        }
+    }
+
+    /** 打开菜单主面板时的默认首焦：优先落到页头的“无障碍设置”按钮，并在 120ms 后复核一次防止被读屏尾随事件拉回网格 */
+    fun focusInitial(panel: View) {
+        try {
+            prepare(panel)
+            val attempt = Runnable {
+                try {
+                    if (!panel.isShown) return@Runnable
+                    prepare(panel)
+                    val btn = ModuleEntries.findToolboxSettings(panel)?.takeIf { it.isShown }
+                    if (btn != null) {
+                        val ok = btn.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
+                        L.i("工具箱默认首焦 → 无障碍设置（ok=$ok）")
+                        main.postDelayed({
+                            try {
+                                if (panel.isShown && btn.isShown && !btn.isAccessibilityFocused) {
+                                    btn.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
+                                    L.i("工具箱默认首焦补落 → 无障碍设置")
+                                }
+                            } catch (_: Throwable) {
+                            }
+                        }, 120L)
+                    } else {
+                        focusFirst(panel)
+                    }
+                } catch (t: Throwable) {
+                    L.hookError("ToolboxPager.focusInitial", t)
+                }
+            }
+            panel.post(attempt)
+        } catch (t: Throwable) {
+            L.hookError("ToolboxPager.focusInitial", t)
         }
     }
 
@@ -206,9 +241,12 @@ object ToolboxPager {
             return try {
                 val panel = findPanel(root) ?: return false
                 if (!panel.isShown || panel.width <= 0 || panel.height <= 0) return false
-                val item = firstItem(panel) ?: return false
+                prepare(panel)
+                val target = ModuleEntries.findToolboxSettings(panel)?.takeIf { it.isShown }
+                    ?: firstItem(panel)
+                    ?: return false
                 cleanup()
-                item.performAccessibilityAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
+                target.performAccessibilityAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
                 true
             } catch (t: Throwable) {
                 L.hookError("ToolboxPager.focusIfOpened", t)
@@ -226,7 +264,15 @@ object ToolboxPager {
             try {
                 if (!done) {
                     val panel = findPanel(root)
-                    if (panel != null && panel.isShown) focusFirst(panel)
+                    if (panel != null && panel.isShown) {
+                        prepare(panel)
+                        val target = ModuleEntries.findToolboxSettings(panel)?.takeIf { it.isShown }
+                        if (target != null) {
+                            target.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
+                        } else {
+                            focusFirst(panel)
+                        }
+                    }
                 }
             } catch (t: Throwable) {
                 L.hookError("ToolboxPager.focusIfOpened", t)

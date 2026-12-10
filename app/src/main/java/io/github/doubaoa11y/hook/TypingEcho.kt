@@ -161,7 +161,10 @@ object TypingEcho {
         }
         Speaker.echo(GestureSpeechFormat.deleted(removedLabel, n))
     }
+    /** 语音输入完成后强制补读上屏结果（遵守密码框门控，不再仅限天坦屏蔽态）。 */
     fun voiceResult(text: String) {
-        if (enabled && InputPrivacy.mayRead()) Speaker.echo(text)
+        if (A11yState.recording && InputPrivacy.mayRead() && !InputPrivacy.isCurrentPassword()) {
+            Speaker.echo(text)
+        }
     }
 }

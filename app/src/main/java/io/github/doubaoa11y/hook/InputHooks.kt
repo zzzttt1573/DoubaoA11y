@@ -155,12 +155,19 @@ object InputHooks {
                     }
                     val started = p.getObjectExtra(READER_SESSION) as? Long
                     if (started != null) TypingEcho.readerWrite(ic, name, value, started)
-                    else TypingEcho.successful(ic, name, value, p.getObjectExtra(SNAPSHOT) as? TypingEcho.Snapshot)
+                    else if (TypingEcho.observing()) TypingEcho.successful(ic, name, value, p.getObjectExtra(SNAPSHOT) as? TypingEcho.Snapshot)
+                    else if (value.isNotEmpty() && InputPrivacy.mayRead() && !InputPrivacy.isCurrentPassword()) {
+                        Voice.acceptSuccessfulWrite(value, name == "commitText")
+                    }
                     if (name == "commitText" && KeyboardOps.isWatchingOrganize) KeyboardOps.onEditorTextMayHaveChanged()
                 }
                 "finishComposingText" -> {
                     for (listener in finishListeners) try { listener(ic) } catch (t: Throwable) { L.hookError("IC.finish", t) }
                     TypingEcho.successful(ic, name, "", null)
+                }
+                "performEditorAction" -> {
+                    val actionId = p.args.firstOrNull() as? Int ?: 0
+                    Voice.onEditorAction(actionId)
                 }
                 "deleteSurroundingText", "deleteSurroundingTextInCodePoints", "sendKeyEvent" -> {
                     if (isDeletion(name, p.args)) {

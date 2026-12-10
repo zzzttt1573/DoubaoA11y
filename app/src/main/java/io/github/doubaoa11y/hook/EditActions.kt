@@ -974,10 +974,10 @@ object EditActions {
         val now = SystemClock.uptimeMillis()
 
         if (unit == Unit.LINE) {
-            // 按行扩选只能交给编辑框自己（要有排版信息才能算上一行/下一行）
+            // 优先试 Shift+DPAD_UP/DOWN（支持视觉行扩选的原生框）；若 QQ/微信/网页忽略该按键，110ms 后自动兜底按换行符 setSelection 扩选
             selectGuardUntil = now + 260L
             arrowShift(if (dir < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN)
-            watchExtendResult("按行扩选", unit, dir, s.text, base, prevLo, prevHi, allowFallback = false, timeoutMs = 110L)
+            watchExtendResult("按行扩选", unit, dir, s.text, base, prevLo, prevHi, allowFallback = true, timeoutMs = 110L)
             return
         }
 
@@ -1041,8 +1041,34 @@ object EditActions {
             pendingExtendRunner = null
             val ic = ic() ?: return@Runnable
             val after = snapshot(ic)
-            if (after != null && after.hasSelection) {
+            val afterLo = if (after != null) after.offset + after.indexOf(minOf(after.start, after.end)) else -1
+            val afterHi = if (after != null) after.offset + after.indexOf(maxOf(after.start, after.end)) else -1
+            val changed = after != null && after.hasSelection && (afterLo != ext.prevLo || afterHi != ext.prevHi)
+            if (after != null && after.hasSelection && (ext.unit != Unit.LINE || changed || !ext.allowFallback)) {
                 finishExtendSelection(ext, after.start, after.end, after)
+            } else if (ext.allowFallback && ext.unit == Unit.LINE) {
+                // Shift+DPAD_UP/DOWN 被目标输入框忽略：兜底按换行符（无换行则到首尾）用 setSelection 直接扩选
+                val text = after?.text ?: ext.prevText
+                val base = after?.offset ?: ext.prevOffset
+                val a = if (anchor in base..(base + text.length)) anchor else ext.prevLo
+                val curActive = if (activeEnd in base..(base + text.length)) activeEnd else ext.prevHi
+                val rel = (curActive - base).coerceIn(0, text.length)
+                val nextRel = boundaryOf(Unit.PARAGRAPH, text, rel, ext.dir)
+                if (nextRel < 0 || base + nextRel == curActive) {
+                    Sound.play("boundary")
+                    Speaker.speak(if (ext.dir < 0) "已到第一行" else "已到最后一行")
+                    return@Runnable
+                }
+                val newActive = base + nextRel
+                L.i("按行扩选（Shift+方向键未生效），改用 setSelection 兜底：$a -> $newActive")
+                selectGuardUntil = SystemClock.uptimeMillis() + 260L
+                activeEnd = newActive
+                ic.setSelection(a, newActive)
+                watchExtendResult(
+                    "按行扩选兜底", ext.unit, ext.dir,
+                    text, base, ext.prevLo, ext.prevHi,
+                    allowFallback = false, timeoutMs = 100L,
+                )
             } else if (ext.allowFallback) {
                 L.w("setSelection 扩选没生效（${ext.unit}），改用方向键带 Shift")
                 selectGuardUntil = SystemClock.uptimeMillis() + 260L
@@ -1273,6 +1299,7 @@ object EditActions {
     private fun lineStep(code: Int) {
         Candidates.onCursorMove()
         val ic = ic() ?: return
+        val dir = if (code == KeyEvent.KEYCODE_DPAD_UP) -1 else 1
         val s = snapshot(ic)
         // 选择态：上下移行变成“往上一行/下一行扩选”
         if (selecting) {
@@ -1281,22 +1308,70 @@ object EditActions {
                 return
             }
             if (stillSelecting(s)) {
-                extendSelection(ic, s, if (code == KeyEvent.KEYCODE_DPAD_UP) -1 else 1, Unit.LINE)
+                extendSelection(ic, s, dir, Unit.LINE)
                 return
             }
             // 选择态失效：继续走普通移行
         }
+        var beforeCaret = s?.caret
         if (s != null && s.hasSelection) {
             val p = s.indexOf(s.start)
-            ic.setSelection(s.offset + p, s.offset + p)
+            val abs = s.offset + p
+            ic.setSelection(abs, abs)
+            beforeCaret = abs
+        }
+        // 防焦点逃逸：光标已在全文最开头/最结尾、或明确单行框时，绝不发送 DPAD_UP/DOWN，
+        // 否则 Android 会把焦点直接踢出编辑框（导致 inputType=0，后续左右滑全变成“向左/向右移动”）。
+        val info = try { ViewA11yHooks.service?.currentInputEditorInfo } catch (_: Throwable) { null }
+        val isSingleLine = info != null &&
+            (info.inputType and android.text.InputType.TYPE_MASK_CLASS) == android.text.InputType.TYPE_CLASS_TEXT &&
+            (info.inputType and android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE) == 0
+        if (isSingleLine ||
+            (s != null && beforeCaret != null && dir < 0 && beforeCaret <= s.offset) ||
+            (s != null && beforeCaret != null && dir > 0 && beforeCaret >= s.offset + s.text.length)
+        ) {
+            Sound.play("boundary")
+            Speaker.echo(if (dir < 0) "已到第一行" else "已到最后一行")
+            return
         }
         arrow(code)
-        // 上下移一行由编辑框自己算，收到 onUpdateSelection 后在读屏刚开口瞬间覆盖播报新行
+        // 上下移一行由编辑框自己算，收到 onUpdateSelection 后在读屏刚开口瞬间朗读越过的那段文字（方案 4B）
         val delay = if (Speaker.readerWillSpeak()) selectionDelayMs() else 10L
         scheduleAfterSelectionAction(
             afterSelMs = delay,
             fallbackMs = SelectionOverrideTiming.fallbackMs(delay),
-        ) { readLineAtCaret() }
+        ) { readLineCrossed(dir, beforeCaret) }
+    }
+
+    /**
+     * 方案 4B：移行后直接朗读光标从旧位置到新位置越过的那一段文字（零额外按键、零闪动）。
+     * 光标未移动时明确提示“已到第一行 / 已到最后一行”；无法取得旧位置时兜底按当前行朗读。
+     */
+    private fun readLineCrossed(dir: Int, beforeCaret: Int?) {
+        val ic = ic() ?: return
+        val after = snapshot(ic) ?: return
+        if (after.text.isEmpty()) {
+            Speaker.echo("编辑框为空")
+            return
+        }
+        val newCaret = after.caret
+        if (beforeCaret != null) {
+            if (newCaret == beforeCaret) {
+                Sound.play("boundary")
+                Speaker.echo(if (dir < 0) "已到第一行" else "已到最后一行")
+                return
+            }
+            val oldIdx = after.indexOf(beforeCaret)
+            val newIdx = after.indexOf(newCaret)
+            val lo = minOf(oldIdx, newIdx)
+            val hi = maxOf(oldIdx, newIdx)
+            if (hi > lo) {
+                val crossed = after.text.substring(lo, hi).replace('\n', ' ').trim()
+                Speaker.echo(if (crossed.isEmpty()) "空行" else crossed)
+                return
+            }
+        }
+        readLineAtCaret()
     }
 
     /**
@@ -1870,6 +1945,7 @@ object EditActions {
             return
         }
         val n = s?.text?.length ?: 0
+        val delLen = maxOf(n + 100, 10000)
         ownFeedback = true
         TypingEcho.suppressDeleteFor()
         var deletedBySurrounding = false
@@ -1879,9 +1955,9 @@ object EditActions {
                 if (s != null && s.hasSelection) {
                     try { ic.setSelection(0, 0) } catch (_: Throwable) {}
                 }
-                val d1 = ic.deleteSurroundingText(Int.MAX_VALUE, 0)
-                val d2 = ic.deleteSurroundingText(0, Int.MAX_VALUE)
-                deletedBySurrounding = d1 && d2
+                val d1 = ic.deleteSurroundingText(delLen, 0)
+                val d2 = ic.deleteSurroundingText(0, delLen)
+                deletedBySurrounding = d1 || d2
             }
         } catch (t: Throwable) {
             L.hookError("EditActions.clearText.surrounding", t)
@@ -1889,45 +1965,77 @@ object EditActions {
         val generation = selectionGeneration
         postEdit(ic, generation, 45) {
             val after = snapshot(ic)
-            val stillHasText = after != null && after.text.isNotEmpty()
+            val stillHasText = after != null && !isEffectivelyEmpty(after.text)
             if (!stillHasText && (after != null || deletedBySurrounding)) {
                 finishClearSuccess(n)
                 return@postEdit
             }
-            // 兜底：部分自定义框不支持 deleteSurroundingText(MAX_VALUE)，改用全选后延后删除
+            // 兜底：部分自定义框不支持 deleteSurroundingText，改用全选后延后删除
             TypingEcho.suppressDeleteFor()
             val selOk = try {
                 ic.performContextMenuAction(android.R.id.selectAll)
             } catch (_: Throwable) {
                 false
             }
-            if (!selOk && after != null && after.text.isNotEmpty()) {
+            if (!selOk && after != null && !isEffectivelyEmpty(after.text)) {
                 try { ic.setSelection(after.offset, after.offset + after.text.length) } catch (_: Throwable) {}
             }
             postEdit(ic, generation, 45) {
                 TypingEcho.suppressDeleteFor()
+                var commitCleared = false
                 TypingEcho.suppressingInput {
-                    try { ic.commitText("", 1) } catch (_: Throwable) {}
+                    commitCleared = try { ic.commitText("", 1) } catch (_: Throwable) { false }
                 }
                 postEdit(ic, generation, 45) {
                     val after2 = snapshot(ic)
-                    if (after2 == null || after2.text.isEmpty()) {
+                    if (after2 == null || isEffectivelyEmpty(after2.text)) {
                         finishClearSuccess(n)
                     } else {
                         TypingEcho.suppressDeleteFor()
                         send(KeyEvent.KEYCODE_DEL)
-                        postEdit(ic, generation, 50) {
-                            val after3 = snapshot(ic)
-                            if (after3 == null || after3.text.isEmpty()) {
-                                finishClearSuccess(n)
-                            } else {
-                                Sound.play("boundary")
-                                Speaker.unmute()
-                                Speaker.speak("当前编辑框不支持清空")
-                            }
-                        }
+                        verifyClearAfterDel(ic, generation, n, deletedBySurrounding || commitCleared, attempt = 0)
                     }
                 }
+            }
+        }
+    }
+
+    /** 判断文本是否已实质清空（兼容网页/contenteditable 清空后残留换行符、零宽字符或不可见空白） */
+    private fun isEffectivelyEmpty(text: String): Boolean {
+        for (ch in text) {
+            if (!ch.isWhitespace() && ch != '\u200B' && ch != '\u200C' && ch != '\u200D' && ch != '\uFEFF' && ch != '\u00A0') {
+                return false
+            }
+        }
+        return true
+    }
+
+    /** 网页/WebView 的清空往往异步回传缓存，分 3 轮核验（60/140/260ms）；若前期 API 已返回成功则不再误报“不支持清空” */
+    private fun verifyClearAfterDel(ic: InputConnection, generation: Long, count: Int, apiAccepted: Boolean, attempt: Int) {
+        val delay = when (attempt) {
+            0 -> 60L
+            1 -> 140L
+            else -> 260L
+        }
+        postEdit(ic, generation, delay) {
+            val after = snapshot(ic)
+            if (after == null || isEffectivelyEmpty(after.text)) {
+                finishClearSuccess(count)
+            } else if (attempt < 2) {
+                verifyClearAfterDel(ic, generation, count, apiAccepted, attempt + 1)
+            } else if (apiAccepted && (count == 0 || after.text.length < count)) {
+                // 参考天坦思路：网页/富文本输入连接已接收清空指令且字数下降，不再误报不支持
+                finishClearSuccess(count)
+            } else if (apiAccepted) {
+                // Chromium/Edge 网页清空后 snapshot 可能滞留旧缓存：不再误报“不支持清空”
+                L.i("清空文本：API 已受理但回读仍非空（len=${after.text.length}），按网页异步清空处理")
+                finishClearSuccess(count)
+            } else {
+                val sample = after.text.take(4).map { "U+%04X".format(it.code) }.joinToString(",")
+                L.w("清空核验失败：残留长度=${after.text.length}，首字符=$sample")
+                Sound.play("boundary")
+                Speaker.unmute()
+                Speaker.speak("当前编辑框不支持清空")
             }
         }
     }
@@ -1996,9 +2104,69 @@ object EditActions {
         }
     }
 
-    fun enter() {
-        send(KeyEvent.KEYCODE_ENTER)
-        Speaker.speak("换行")
+    /** 插入字面换行：绝不使用 KEYCODE_ENTER 兜底，避免在聊天框/搜索框误触发发送或提交 */
+    fun enter(): Boolean {
+        val ic = ic() ?: return false
+        if (Candidates.composing || Candidates.engineTyping() == true) {
+            ownFeedback = true
+            Sound.play("boundary")
+            Speaker.speak("请先完成当前候选")
+            return false
+        }
+        val info = try {
+            ViewA11yHooks.service?.currentInputEditorInfo
+        } catch (_: Throwable) {
+            null
+        }
+        if (info != null) {
+            val inputClass = info.inputType and android.text.InputType.TYPE_MASK_CLASS
+            val multiLine = (info.inputType and android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
+            val imeAction = info.imeOptions and EditorInfo.IME_MASK_ACTION
+            val noEnterAction = (info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+            val clearlySingleLine = inputClass == android.text.InputType.TYPE_CLASS_NUMBER ||
+                inputClass == android.text.InputType.TYPE_CLASS_PHONE ||
+                inputClass == android.text.InputType.TYPE_CLASS_DATETIME ||
+                (!multiLine && (imeAction == EditorInfo.IME_ACTION_SEARCH ||
+                    imeAction == EditorInfo.IME_ACTION_GO ||
+                    (!noEnterAction && imeAction == EditorInfo.IME_ACTION_SEND)))
+            if (clearlySingleLine) {
+                ownFeedback = true
+                Sound.play("boundary")
+                Speaker.speak("当前输入框不支持换行")
+                return false
+            }
+        }
+        val before = if (InputPrivacy.mayRead() && !InputPrivacy.isCurrentPassword()) {
+            try { ic.getTextBeforeCursor(4, 0)?.toString() } catch (_: Throwable) { null }
+        } else null
+        var committed = false
+        try {
+            TypingEcho.suppressingInput {
+                committed = ic.commitText("\n", 1)
+            }
+        } catch (t: Throwable) {
+            L.hookError("EditActions.enter", t)
+        }
+        if (!committed) {
+            ownFeedback = true
+            Sound.play("boundary")
+            Speaker.speak("当前输入框不支持换行")
+            return false
+        }
+        val after = if (before != null) {
+            try { ic.getTextBeforeCursor(4, 0)?.toString() } catch (_: Throwable) { null }
+        } else null
+        if (after != null && !after.endsWith("\n") && after == before) {
+            // 部分单行框对 commitText("\n") 返回 true 但把换行符静默过滤掉了
+            ownFeedback = true
+            Sound.play("boundary")
+            Speaker.speak("当前输入框不支持换行")
+            return false
+        }
+        ownFeedback = true
+        Sound.play("gesture")
+        Speaker.speak("已换行")
+        return true
     }
 
     /** 全选：选中全部文字并进入选择态，之后左右滑可扩选/缩选、剪切复制删除 */
@@ -2363,7 +2531,7 @@ object EditActions {
             ConfigSpec.ACT_DELETE_NEXT_SENTENCE -> deleteNextSentence()
             ConfigSpec.ACT_CLEAR_TEXT -> clearText()
             ConfigSpec.ACT_UNDO -> undo()
-            ConfigSpec.ACT_ENTER -> enter()
+            ConfigSpec.ACT_ENTER -> return enter()
             ConfigSpec.ACT_READ_EDITOR -> readEditor()
             ConfigSpec.ACT_READ_LINE -> readLine()
             ConfigSpec.ACT_READ_ALL -> readAll()

@@ -167,11 +167,39 @@ class GestureLayer(ctx: Context) : View(ctx) {
         dragAt = 0L
     }
 
-    private fun dragThresholdCrossed(dx: Float, dy: Float): Boolean {
+    private fun isHorizontalDragSlot(slot: Int): Boolean = when (slot) {
+        ConfigSpec.G_DRAG_LEFT, ConfigSpec.G_DRAG_RIGHT,
+        ConfigSpec.G_DRAG2_LEFT, ConfigSpec.G_DRAG2_RIGHT,
+        ConfigSpec.G_CAND_DRAG_LEFT, ConfigSpec.G_CAND_DRAG_RIGHT -> true
+        else -> false
+    }
+
+    private fun dragThresholdCrossed(dx: Float, dy: Float, lockedSlot: Int = -1): Boolean {
+        if (lockedSlot >= 0) {
+            return if (isHorizontalDragSlot(lockedSlot)) {
+                kotlin.math.abs(dx) >= dragWidthPx
+            } else {
+                kotlin.math.abs(dy) >= dragHeightPx
+            }
+        }
         return if (kotlin.math.abs(dx) >= kotlin.math.abs(dy)) {
             kotlin.math.abs(dx) >= dragWidthPx
         } else {
             kotlin.math.abs(dy) >= dragHeightPx
+        }
+    }
+
+    /** 拖动中锁轴不锁正反：同轴反方向拖动时立即切到反向槽位，避免继续执行旧方向 */
+    private fun resolveLockedDragSlot(lockedSlot: Int, fingers: Int, cand: Boolean, mx: Float, my: Float): Int {
+        if (lockedSlot < 0) return if (cand) GestureMap.candDragSlot(mx, my) else GestureMap.dragSlot(fingers, mx, my)
+        val horiz = isHorizontalDragSlot(lockedSlot)
+        return when {
+            cand && horiz -> if (mx > 0f) ConfigSpec.G_CAND_DRAG_RIGHT else ConfigSpec.G_CAND_DRAG_LEFT
+            cand -> if (my > 0f) ConfigSpec.G_CAND_DRAG_DOWN else ConfigSpec.G_CAND_DRAG_UP
+            fingers >= 2 && horiz -> if (mx > 0f) ConfigSpec.G_DRAG2_RIGHT else ConfigSpec.G_DRAG2_LEFT
+            fingers >= 2 -> if (my > 0f) ConfigSpec.G_DRAG2_DOWN else ConfigSpec.G_DRAG2_UP
+            horiz -> if (mx > 0f) ConfigSpec.G_DRAG_RIGHT else ConfigSpec.G_DRAG_LEFT
+            else -> if (my > 0f) ConfigSpec.G_DRAG_DOWN else ConfigSpec.G_DRAG_UP
         }
     }
 
@@ -398,10 +426,11 @@ class GestureLayer(ctx: Context) : View(ctx) {
                     if (!dragging || !Config.b("fsDrag")) return true
                     val mx = curX - dragX
                     val my = curY - dragY
-                    if (!dragThresholdCrossed(mx, my)) return true
+                    if (!dragThresholdCrossed(mx, my, dragLockedSlot)) return true
                     val gap = Config.i("fsDragMs").coerceIn(100, 2000).toLong()
                     if (ev.eventTime - dragAt < gap) return true
-                    val slot = if (dragLockedSlot >= 0) dragLockedSlot else GestureMap.candDragSlot(mx, my)
+                    val slot = resolveLockedDragSlot(dragLockedSlot, 1, cand = true, mx = mx, my = my)
+                    dragLockedSlot = slot
                     dragX = curX
                     dragY = curY
                     dragAt = ev.eventTime
@@ -478,10 +507,11 @@ class GestureLayer(ctx: Context) : View(ctx) {
                 if (!dragging || !Config.b("fsDrag")) return true
                 val mx = curX - dragX
                 val my = curY - dragY
-                if (!dragThresholdCrossed(mx, my)) return true
+                if (!dragThresholdCrossed(mx, my, dragLockedSlot)) return true
                 val gap = Config.i("fsDragMs").coerceIn(100, 2000).toLong()
                 if (ev.eventTime - dragAt < gap) return true
-                val slot = if (dragLockedSlot >= 0) dragLockedSlot else GestureMap.dragSlot(maxFingers, mx, my)
+                val slot = resolveLockedDragSlot(dragLockedSlot, maxFingers, cand = false, mx = mx, my = my)
+                dragLockedSlot = slot
                 dragX = curX
                 dragY = curY
                 dragAt = ev.eventTime

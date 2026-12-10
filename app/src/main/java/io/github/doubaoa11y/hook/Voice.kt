@@ -150,6 +150,7 @@ object Voice {
         held = null
         confirmedWritten = ""
         expectedFinalCommit = null
+        sentDirectly = false
         cancelFinalSpeech()
         spoken = true
         dropUntil = if (buffering) SystemClock.uptimeMillis() + 1500 else 0L
@@ -162,6 +163,7 @@ object Voice {
         if (buffering) { flush("收起"); end("收起") }
         expectedFinalCommit = null
         confirmedWritten = ""
+        sentDirectly = false
         cancelFinalSpeech()
         sessionUntil = 0L
         TypingEcho.reset()
@@ -173,9 +175,42 @@ object Voice {
         if (buffering) { flush("手动输入"); end("手动输入") }
         expectedFinalCommit = null
         confirmedWritten = ""
+        sentDirectly = false
         sessionUntil = 0L
     }
 
+    @Volatile
+    private var sentDirectly = false
+    @Volatile
+    private var lastSpokenText = ""
+    @Volatile
+    private var lastSpokenAt = 0L
+
+    /** 语音会话收尾期间触发了直接发送（如“说完即发”），立即播报“已发送：xxx”。 */
+    fun onEditorAction(actionId: Int) {
+        val text = confirmedWritten.trim().ifEmpty {
+            if (SystemClock.uptimeMillis() - lastSpokenAt in 0L..500L) lastSpokenText else ""
+        }
+        if (text.isEmpty()) return
+        if (!inSession() && SystemClock.uptimeMillis() - lastSpokenAt > 500L) return
+        val isSendLike = actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEND ||
+            actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH ||
+            actionId == android.view.inputmethod.EditorInfo.IME_ACTION_GO ||
+            actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE ||
+            actionId > 0
+        if (!isSendLike) return
+        sentDirectly = true
+        if (!recording) {
+            if (!spoken) {
+                speakFinal("说完即发", echoToken)
+            } else if (InputPrivacy.mayRead() && !InputPrivacy.isCurrentPassword()) {
+                // 刚才 0ms 已开始播报正文，紧接着触发了“说完即发”：立即覆盖改播“已发送：xxx”
+                lastSpokenAt = 0L
+                L.i("语音识别结果（说完即发补报）：「$text」")
+                TypingEcho.voiceResult("已发送：$text")
+            }
+        }
+    }
 
     /** 仅供成功回调并确认正文变化的统一回声路径调用。 */
     fun acceptSuccessfulWrite(text: String, commit: Boolean): Boolean {
@@ -185,7 +220,8 @@ object Voice {
         confirmedWritten = text
         if (!recording) {
             if (!commit) expectedFinalCommit = text
-            speakFinal("确认写入")
+            // 0ms 即时播报：与读屏同步开口，避免滞后 150ms 导致重读两遍
+            speakFinal("确认写入", echoToken)
         }
         return true
     }
@@ -205,6 +241,7 @@ object Voice {
         }
         confirmedWritten = ""
         expectedFinalCommit = null
+        sentDirectly = false
         dropUntil = 0L
         // 上一次（比如撤回输入）留下的“说完 3 秒写入”定时器要清掉，不然会在这次说话中途触发，提前结束
         main.removeCallbacksAndMessages(flushToken)
@@ -258,7 +295,7 @@ object Voice {
     private fun onFinish() {
         val generation = echoToken
         if (!inSession() || recording) return
-        scheduleFinal("结束组字", SystemClock.uptimeMillis() + 150, generation)
+        speakFinal("结束组字", generation)
     }
 
     private fun cancelFinalSpeech() = synchronized(echoGate) {
@@ -282,16 +319,23 @@ object Voice {
     }
 
     private fun speakFinal(why: String, generation: Long = echoToken) {
-        val t = synchronized(echoGate) {
+        if (!InputPrivacy.mayRead() || InputPrivacy.isCurrentPassword()) return
+        val pair = synchronized(echoGate) {
             if (spoken || generation != echoToken) return
             val text = confirmedWritten.trim()
             if (text.isEmpty() || !echoGate.accept(generation)) return
+            val sent = sentDirectly
             spoken = true
+            sentDirectly = false
             sessionUntil = 0
             main.removeCallbacksAndMessages(token)
-            text
+            text to sent
         }
-        L.i("语音识别结果（$why）：「$t」")
-        TypingEcho.voiceResult(t)
+        val (t, sent) = pair
+        lastSpokenText = t
+        lastSpokenAt = SystemClock.uptimeMillis()
+        val spokenText = if (sent) "已发送：$t" else t
+        L.i("语音识别结果（$why，直发=$sent）：「$t」")
+        TypingEcho.voiceResult(spokenText)
     }
 }
