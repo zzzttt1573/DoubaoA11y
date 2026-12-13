@@ -2012,11 +2012,20 @@ object VirtualKeys {
     /** 正在按住空格说话（全屏模式退出、键盘收起时要松开） */
     fun voiceHeld(): Boolean = holding != null && holdIsVoice
 
-    /** 松开按住的空格（兜底） */
+    /**
+     * 松开按住的空格（兜底）。
+     * 语音面板还没弹出来时不能发 ACTION_UP：豆包会当成短按空格，误上屏一个空格。
+     * 这种情况改走 cancelHold：发 ACTION_CANCEL，并拦住原生层迟到的 StartAsrOnSpaceLPress。
+     * 硬件键盘 F2 长按语音会碰到（长按触发后几百毫秒内就松手）。
+     */
     fun releaseVoice() {
         val hv = holdView ?: return
         val hk = holding ?: return
         if (!holdIsVoice) return
+        if (!voiceShown(hv)) {
+            cancelHold()
+            return
+        }
         release(hv, hk, MotionEvent.ACTION_UP, lastRawX, lastRawY)
     }
 

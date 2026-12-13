@@ -241,6 +241,19 @@ object ClipboardNav {
     }
 
     /**
+     * 按序号取一条剪贴板（0 起），供硬件键盘 Shift+F1..F12 用。
+     * 快捷键是单次触发，不沿用翻页时“原生条数没变就不重拉”的缓存判断，每次都同步一次。
+     */
+    fun itemAt(index: Int): String? {
+        if (index < 0) return null
+        if (!syncFromDoubaoNative()) {
+            val c = ctx ?: ServiceHooks.appContext
+            if (c != null) syncPrimaryClip(c)
+        }
+        return synchronized(lock) { items.getOrNull(index) }
+    }
+
+    /**
      * 紧接着的单指双击：将当前选中的剪贴板条目直接写入编辑框并播报“xxx已粘贴”。
      * 完成后退出待粘贴状态。
      */
