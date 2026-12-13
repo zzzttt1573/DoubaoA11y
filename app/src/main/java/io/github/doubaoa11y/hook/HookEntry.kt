@@ -20,6 +20,7 @@ class HookEntry : IXposedHookLoadPackage {
             installStep("ServiceHooks.install") { ServiceHooks.install(cl) }
             installStep("InputHooks.install") { InputHooks.install() }
             installStep("InputHooks.installInner") { InputHooks.installInner(cl) }
+            installStep("HardwareKeys.install") { HardwareKeys.install(cl) }
             installStep("ViewA11yHooks.install") { ViewA11yHooks.install() }
             installStep("Voice.install") { Voice.install() }
             installStep("Candidates.install") { Candidates.install() }
