@@ -1043,7 +1043,7 @@ object VirtualKeys {
             return if (name.isBlank()) null else Target(v, key, null, name)
         }
         if (Panels.isPanel(v)) {
-            Panels.note(v)
+            Panels.note(v, triggerFocus = false)
             inReaderPanel = true
             return PANEL
         }

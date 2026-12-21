@@ -25,6 +25,7 @@ public final class BackupFormatCheck {
         values.put("nativeEnter", true);
         values.put("typeMode", 2);
         values.put("quietQuickDigits", false);
+        values.put("speakVoiceCommit", false);
         values.put("digitSpeakDelayMs", 150);
         values.put("soundA11yStream", true);
         values.put("editOptions", "47,13,16");

@@ -203,7 +203,7 @@ object Voice {
         if (!recording) {
             if (!spoken) {
                 speakFinal("说完即发", echoToken)
-            } else if (InputPrivacy.mayRead() && !InputPrivacy.isCurrentPassword()) {
+            } else if (Config.b("speakVoiceCommit") && InputPrivacy.mayRead() && !InputPrivacy.isCurrentPassword()) {
                 // 刚才 0ms 已开始播报正文，紧接着触发了“说完即发”：立即覆盖改播“已发送：xxx”
                 lastSpokenAt = 0L
                 L.i("语音识别结果（说完即发补报）：「$text」")
@@ -335,6 +335,10 @@ object Voice {
         lastSpokenText = t
         lastSpokenAt = SystemClock.uptimeMillis()
         val spokenText = if (sent) "已发送：$t" else t
+        if (!Config.b("speakVoiceCommit")) {
+            L.i("语音识别结果（$why，直发=$sent，已关闭上屏朗读）：「$t」")
+            return
+        }
         L.i("语音识别结果（$why，直发=$sent）：「$t」")
         TypingEcho.voiceResult(spokenText)
     }

@@ -161,9 +161,9 @@ object TypingEcho {
         }
         Speaker.echo(GestureSpeechFormat.deleted(removedLabel, n))
     }
-    /** 语音输入完成后强制补读上屏结果（遵守密码框门控，不再仅限天坦屏蔽态）。 */
+    /** 语音输入完成后按“语音输入上屏时朗读”开关补读上屏结果（遵守密码框门控，不再仅限天坦屏蔽态）。 */
     fun voiceResult(text: String) {
-        if (A11yState.recording && InputPrivacy.mayRead() && !InputPrivacy.isCurrentPassword()) {
+        if (Config.b("speakVoiceCommit") && A11yState.recording && InputPrivacy.mayRead() && !InputPrivacy.isCurrentPassword()) {
             Speaker.echo(text)
         }
     }

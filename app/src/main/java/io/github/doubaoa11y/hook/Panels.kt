@@ -73,14 +73,46 @@ object Panels {
             entryName(v) in panelIds ||
             CustomToolbar.isPanel(v)
 
+    /**
+     * 面板可能存在父子嵌套（如 ClipboardCommonPhraseContainer 内含 ClipboardHistoryListView、
+     * EmojiKeyboardView 内含 EmojiPanelView）：统一规范化到最外层可见面板容器，
+     * 避免父子面板在触摸浏览与 createAccessibilityNodeInfo 间来回切换导致重复抢焦或误隐藏兄弟控件。
+     */
+    private fun outermostPanel(v: View): View {
+        var top = v
+        var p: Any? = v.parent
+        while (p is View) {
+            if (isPanel(p) && p.isShown) top = p
+            p = p.parent
+        }
+        return top
+    }
+
+    private fun hasAccessibilityFocus(v: View): Boolean {
+        if (v.isAccessibilityFocused) return true
+        if (v is ViewGroup) {
+            for (i in 0 until v.childCount) {
+                if (hasAccessibilityFocus(v.getChildAt(i))) return true
+            }
+        }
+        return false
+    }
+
     fun note(v: View, triggerFocus: Boolean = true) {
-        val prev = last?.get()
         val shown = v.isShown
-        val newlyShown = prev !== v || (!lastWasShown && shown)
-        last = WeakReference(v)
-        lastWasShown = shown
-        if (triggerFocus && newlyShown && shown && !CustomToolbar.isPanel(v)) {
-            schedulePanelFocus(v)
+        val prev = last?.get()
+        if (!shown) {
+            if (prev === v) lastWasShown = false
+            return
+        }
+        val panel = outermostPanel(v)
+        val prevActive = prev != null && lastWasShown && prev.isShown
+        val sameFamily = prevActive && (prev === panel || isDescendant(panel, prev) || isDescendant(prev, panel))
+        val newlyShown = !sameFamily
+        last = WeakReference(panel)
+        lastWasShown = true
+        if (triggerFocus && newlyShown && !CustomToolbar.isPanel(panel) && !hasAccessibilityFocus(panel)) {
+            schedulePanelFocus(panel, skipIfFocused = true)
         }
     }
 
@@ -173,13 +205,13 @@ object Panels {
         val gen = pendingFocusGen
         fun tryRoot(): Boolean {
             if (gen != pendingFocusGen) return true
-            val panel = find(root) ?: return false
+            val panel = find(root)?.let { outermostPanel(it) } ?: return false
             if (!panel.isShown) return false
             note(panel, triggerFocus = false)
             TouchGuard.syncPanel()
             TatansBridge.update("打开读屏面板")
             L.i("打开了 ${panel.javaClass.simpleName}，交给读屏")
-            schedulePanelFocus(panel)
+            schedulePanelFocus(panel, skipIfFocused = false)
             return true
         }
         root.post {
@@ -211,7 +243,7 @@ object Panels {
     }
 
     /** 对已可见的面板执行事件驱动首焦：有内容立即落焦，未绑定则等布局/首项 attach（最多 1200ms 自动注销） */
-    private fun schedulePanelFocus(panel: View) {
+    private fun schedulePanelFocus(panel: View, skipIfFocused: Boolean = false) {
         cancelPendingFocus()
         val gen = pendingFocusGen
         fun performFocus(target: View): Boolean {
@@ -224,6 +256,7 @@ object Panels {
         }
         fun attempt(): Boolean {
             if (gen != pendingFocusGen || !panel.isShown) return true
+            if (skipIfFocused && hasAccessibilityFocus(panel)) return true
             if (panel.javaClass.simpleName == "ToolboxKeyboardView") {
                 ToolboxPager.focusInitial(panel)
                 return true
@@ -270,7 +303,7 @@ object Panels {
                     if (gen != pendingFocusGen) return@Runnable
                     try {
                         // 超时兜底：若特定列表仍为空，回退到常规首项（如空态提示）
-                        if (panel.isShown) focusFirstFallback(panel)
+                        if (panel.isShown && !(skipIfFocused && hasAccessibilityFocus(panel))) focusFirstFallback(panel)
                     } catch (_: Throwable) {
                     } finally {
                         cancelPendingFocus()

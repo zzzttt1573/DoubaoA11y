@@ -137,6 +137,8 @@ object ConfigSpec {
             "提示：长按空格时左上滑动取消输入，右上滑直接发送。"),
         Item("suppressRepeatKeySpeak", "重复按键不朗读键名", true, Group.CANDIDATE,
             "提示：连续按下删除、左移、右移等按键时只读第一次，避免打断候选词或删除朗读"),
+        Item("speakVoiceCommit", "语音输入上屏时朗读", true, Group.CANDIDATE,
+            "提示：如果出现朗读两遍的情况，说明读屏与输入法都在朗读，请关闭此开关，让朗读交给读屏。"),
         // 震动
         Item("touchVibrate", "触摸震动", true, Group.VIBRATE),
         // 全屏手势（这些只影响全屏输入，半屏输入、标准输入一条都不读）

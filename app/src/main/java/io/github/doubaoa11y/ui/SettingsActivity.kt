@@ -213,7 +213,7 @@ class SettingsActivity : Activity() {
             }
             CANDIDATE -> {
                 addKeys(root, "charExplain", "explainMaxLen", "candidateNavMode")
-                addKeys(root, "quietQuickDigits", "digitSpeakDelayMs", "suppressRepeatKeySpeak")
+                addKeys(root, "quietQuickDigits", "digitSpeakDelayMs", "suppressRepeatKeySpeak", "speakVoiceCommit")
                 root.addView(heading(titleOf(WORDS)))
                 root.addView(entry(WORDS))
             }

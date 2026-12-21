@@ -1056,7 +1056,13 @@ object EditActions {
                 val nextRel = boundaryOf(Unit.PARAGRAPH, text, rel, ext.dir)
                 if (nextRel < 0 || base + nextRel == curActive) {
                     Sound.play("boundary")
-                    Speaker.speak(if (ext.dir < 0) "已到第一行" else "已到最后一行")
+                    val n = kotlin.math.abs(curActive - a)
+                    val msg = if (n == 0) {
+                        if (ext.dir < 0) "已到开头" else "已到结尾"
+                    } else {
+                        (if (ext.dir < 0) "已选到开头，共" else "已选到末尾，共") + "${n}个字"
+                    }
+                    Speaker.speak(msg)
                     return@Runnable
                 }
                 val newActive = base + nextRel
@@ -1330,8 +1336,12 @@ object EditActions {
             (s != null && beforeCaret != null && dir < 0 && beforeCaret <= s.offset) ||
             (s != null && beforeCaret != null && dir > 0 && beforeCaret >= s.offset + s.text.length)
         ) {
-            Sound.play("boundary")
-            Speaker.echo(if (dir < 0) "已到第一行" else "已到最后一行")
+            if (s != null) {
+                speakBoundary(dir, s)
+            } else {
+                Sound.play("boundary")
+                Speaker.echo(if (dir < 0) "已到第一行" else "已到最后一行")
+            }
             return
         }
         arrow(code)
@@ -1345,20 +1355,19 @@ object EditActions {
 
     /**
      * 方案 4B：移行后直接朗读光标从旧位置到新位置越过的那一段文字（零额外按键、零闪动）。
-     * 光标未移动时明确提示“已到第一行 / 已到最后一行”；无法取得旧位置时兜底按当前行朗读。
+     * 光标未移动时与移动光标保持一致，走 speakBoundary 播报；无法取得旧位置时兜底按当前行朗读。
      */
     private fun readLineCrossed(dir: Int, beforeCaret: Int?) {
         val ic = ic() ?: return
         val after = snapshot(ic) ?: return
         if (after.text.isEmpty()) {
-            Speaker.echo("编辑框为空")
+            speakBoundary(dir, after)
             return
         }
         val newCaret = after.caret
         if (beforeCaret != null) {
             if (newCaret == beforeCaret) {
-                Sound.play("boundary")
-                Speaker.echo(if (dir < 0) "已到第一行" else "已到最后一行")
+                speakBoundary(dir, after)
                 return
             }
             val oldIdx = after.indexOf(beforeCaret)
@@ -1945,7 +1954,6 @@ object EditActions {
             return
         }
         val n = s?.text?.length ?: 0
-        val clearedLabel = if (s != null && InputPrivacy.mayRead() && !InputPrivacy.isCurrentPassword()) plainLabel(s.text) else ""
         val delLen = maxOf(n + 100, 10000)
         ownFeedback = true
         TypingEcho.suppressDeleteFor()
@@ -1965,7 +1973,7 @@ object EditActions {
         }
         val immediate = snapshot(ic)
         if (immediate != null && isEffectivelyEmpty(immediate.text)) {
-            finishClearSuccess(clearedLabel)
+            finishClearSuccess()
             return
         }
         val generation = selectionGeneration
@@ -1973,7 +1981,7 @@ object EditActions {
             val after = snapshot(ic)
             val stillHasText = after != null && !isEffectivelyEmpty(after.text)
             if (!stillHasText && (after != null || deletedBySurrounding)) {
-                finishClearSuccess(clearedLabel)
+                finishClearSuccess()
                 return@postEdit
             }
             // 兜底：部分自定义框不支持 deleteSurroundingText，改用全选后延后删除
@@ -1995,11 +2003,11 @@ object EditActions {
                 postEdit(ic, generation, 45) {
                     val after2 = snapshot(ic)
                     if (after2 == null || isEffectivelyEmpty(after2.text)) {
-                        finishClearSuccess(clearedLabel)
+                        finishClearSuccess()
                     } else {
                         TypingEcho.suppressDeleteFor()
                         send(KeyEvent.KEYCODE_DEL)
-                        verifyClearAfterDel(ic, generation, n, clearedLabel, deletedBySurrounding || commitCleared, attempt = 0)
+                        verifyClearAfterDel(ic, generation, n, deletedBySurrounding || commitCleared, attempt = 0)
                     }
                 }
             }
@@ -2017,7 +2025,7 @@ object EditActions {
     }
 
     /** 网页/WebView 的清空往往异步回传缓存，分 3 轮核验（60/140/260ms）；若前期 API 已返回成功则不再误报“不支持清空” */
-    private fun verifyClearAfterDel(ic: InputConnection, generation: Long, count: Int, clearedLabel: String, apiAccepted: Boolean, attempt: Int) {
+    private fun verifyClearAfterDel(ic: InputConnection, generation: Long, count: Int, apiAccepted: Boolean, attempt: Int) {
         val delay = when (attempt) {
             0 -> 60L
             1 -> 140L
@@ -2026,16 +2034,16 @@ object EditActions {
         postEdit(ic, generation, delay) {
             val after = snapshot(ic)
             if (after == null || isEffectivelyEmpty(after.text)) {
-                finishClearSuccess(clearedLabel)
+                finishClearSuccess()
             } else if (attempt < 2) {
-                verifyClearAfterDel(ic, generation, count, clearedLabel, apiAccepted, attempt + 1)
+                verifyClearAfterDel(ic, generation, count, apiAccepted, attempt + 1)
             } else if (apiAccepted && (count == 0 || after.text.length < count)) {
                 // 参考天坦思路：网页/富文本输入连接已接收清空指令且字数下降，不再误报不支持
-                finishClearSuccess(clearedLabel)
+                finishClearSuccess()
             } else if (apiAccepted) {
                 // Chromium/Edge 网页清空后 snapshot 可能滞留旧缓存：不再误报“不支持清空”
                 L.i("清空文本：API 已受理但回读仍非空（len=${after.text.length}），按网页异步清空处理")
-                finishClearSuccess(clearedLabel)
+                finishClearSuccess()
             } else {
                 val sample = after.text.take(4).map { "U+%04X".format(it.code) }.joinToString(",")
                 L.w("清空核验失败：残留长度=${after.text.length}，首字符=$sample")
@@ -2046,11 +2054,11 @@ object EditActions {
         }
     }
 
-    private fun finishClearSuccess(clearedLabel: String) {
+    private fun finishClearSuccess() {
         Sound.play("gesture")
         speechGate.markSkipNext(SystemClock.uptimeMillis())
         Speaker.unmute()
-        Speaker.speak(GestureSpeechFormat.cleared(clearedLabel))
+        Speaker.speak(GestureSpeechFormat.cleared())
         // 清空了：编辑菜单回到“粘贴 / 收起键盘”，默认停在粘贴
         EditOptions.invalidate()
     }
