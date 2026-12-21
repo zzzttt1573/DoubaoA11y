@@ -11,27 +11,32 @@ class LayoutPresetCheck {
     }
 
     public static void main(String[] args) {
-        // 穷举五项各自为默认、非默认、未知时的全部 243 种回执。
+        // 穷举五项各自为符合推荐、不符合推荐、未知时的全部 243 种回执：
+        // 只要至少有一项已知且不符合推荐配置即弹窗。
         for (int combination = 0; combination < 243; combination++) {
             int digits = combination;
             int known = 0;
-            int defaults = 0;
+            int mismatch = 0;
             for (LayoutItem item : LayoutItem.values()) {
                 int state = digits % 3;
                 if (state != 2) known |= item.getBit();
-                if (state == 0) defaults |= item.getBit();
+                if (state == 1) mismatch |= item.getBit();
                 digits /= 3;
             }
-            expect(POLICY.mayOffer(known, defaults, true, true, false, false, false) == (combination == 0),
-                    "五项状态组合 " + combination);
+            boolean expected = known != 0 && mismatch != 0;
+            expect(POLICY.mayOffer(known, mismatch, true, true, false, false, false) == expected,
+                    "五项状态组合 " + combination + " known=" + known + " mismatch=" + mismatch);
         }
         expect(!POLICY.mayOffer(ALL, ALL, false, true, false, false, false), "无有效连接或版本不符");
         expect(!POLICY.mayOffer(ALL, ALL, true, false, false, false, false), "须知尚未同意");
         expect(!POLICY.mayOffer(ALL, ALL, true, true, true, false, false), "升级或修复弹窗打开");
         expect(!POLICY.mayOffer(ALL, ALL, true, true, false, false, true), "本次首页已提示");
-        expect(POLICY.mayOffer(ALL, ALL, true, true, false, false, false), "暂不更改后重新打开");
-        expect(!POLICY.mayOffer(ALL, ALL, true, true, false, true, false), "已勾不再提示后重新打开");
+        expect(POLICY.mayOffer(ALL, LayoutItem.ENTER.getBit(), true, true, false, false, false), "仅一项不符合时弹窗");
+        expect(!POLICY.mayOffer(ALL, 0, true, true, false, false, false), "全部符合推荐时不弹窗");
+        expect(!POLICY.mayOffer(ALL, LayoutItem.ENTER.getBit(), true, true, false, true, false), "已勾不再提示后不弹窗");
         expect(!POLICY.mayOffer(-1, ALL, true, true, false, false, false), "缺失已知状态字段");
+        expect(!POLICY.mayOffer(ALL, -1, true, true, false, false, false), "缺失不符状态字段");
+        expect(!POLICY.mayOffer(LayoutItem.TOOLBAR.getBit(), LayoutItem.ENTER.getBit(), true, true, false, false, false), "不符位不在已知位集合内");
         LayoutPresetSession session = new LayoutPresetSession();
         session.startPage();
         session.markShown();

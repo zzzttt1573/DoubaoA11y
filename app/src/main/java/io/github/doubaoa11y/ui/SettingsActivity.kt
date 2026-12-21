@@ -25,6 +25,8 @@ import io.github.doubaoa11y.ConfigSpec
 import io.github.doubaoa11y.ConfigSpec.Group
 import io.github.doubaoa11y.LayoutPreset
 import io.github.doubaoa11y.LayoutPresetSession
+import io.github.doubaoa11y.ModuleOpenSession
+import io.github.doubaoa11y.SponsorPromptPolicy
 
 /**
  * 模块设置页。首页放状态、更新和几个入口，每个入口是单独一页（同一个 Activity，用 page 区分）。
@@ -33,6 +35,7 @@ import io.github.doubaoa11y.LayoutPresetSession
 class SettingsActivity : Activity() {
     companion object {
         private val layoutSession = LayoutPresetSession()
+        private val openSession = ModuleOpenSession()
         const val EXTRA_PAGE = "page"
         const val HOME = "home"
         const val INPUT = "input"
@@ -54,6 +57,7 @@ class SettingsActivity : Activity() {
         const val BACKUP_RESTORE = "backup_restore"
         const val SPONSOR = "sponsor"
         const val ADVANCED = "advanced"
+        const val CHANGELOG = "changelog"
         const val PATCH_WIZARD = "patch"
         internal const val STALE_RUNTIME_SOURCE = "staleRuntimeSource"
 
@@ -76,7 +80,12 @@ class SettingsActivity : Activity() {
     val currentPage: String get() = page
     private var pausedOnce = false
     private var resumed = false
-    private val layoutPreset = LayoutPresetDialog(this, layoutSession)
+    private val layoutPreset: LayoutPresetDialog = LayoutPresetDialog(this, layoutSession) {
+        if (resumed && page == HOME) sponsorPrompt.tryShow()
+    }
+    private val sponsorPrompt: SponsorPromptDialog = SponsorPromptDialog(this, openSession) {
+        statusDialog?.isShowing == true || layoutPreset.isBusyOrShown()
+    }
     private var statusDialog: Dialog? = null
     private var dismissedAbnormalText: String? = null
 
@@ -102,22 +111,34 @@ class SettingsActivity : Activity() {
     override fun onPause() {
         resumed = false
         layoutPreset.invalidate()
+        sponsorPrompt.invalidate()
         pausedOnce = true
         super.onPause()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && resumed && page == HOME) layoutPreset.onFocus()
+        if (hasFocus && resumed && page == HOME) {
+            layoutPreset.onFocus()
+            sponsorPrompt.tryShow()
+        }
     }
 
     override fun onStart() {
         super.onStart()
         layoutSession.startPage()
+        if (openSession.startPage()) {
+            val next = prefs.getInt(SponsorPromptPolicy.PREF_OPEN_COUNT, 0) + 1
+            prefs.edit().putInt(SponsorPromptPolicy.PREF_OPEN_COUNT, next).apply()
+            if (prefs.getBoolean("runLog", false)) {
+                android.util.Log.i("DoubaoA11y", "打开模块统计：打开次数=$next，活跃天数=${prefs.getInt(SponsorPromptPolicy.PREF_ACTIVE_DAYS, 0)}")
+            }
+        }
     }
 
     override fun onStop() {
         layoutSession.stopPage(isChangingConfigurations)
+        openSession.stopPage(isChangingConfigurations)
         super.onStop()
     }
 
@@ -139,6 +160,7 @@ class SettingsActivity : Activity() {
     override fun onDestroy() {
         dismissStatusDialog()
         layoutPreset.detach()
+        sponsorPrompt.detach()
         statusProbes.begin()
         Updater.detach(this)
         AppStorage.detach(this)
@@ -176,6 +198,7 @@ class SettingsActivity : Activity() {
         BACKUP_RESTORE -> "恢复备份"
         SPONSOR -> "赞赏与贡献"
         ADVANCED -> "高级"
+        CHANGELOG -> "更新日志"
         PATCH_WIZARD -> "注入无障碍模块"
         else -> "豆包输入法无障碍模块"
     }
@@ -246,6 +269,7 @@ class SettingsActivity : Activity() {
             BACKUP_RESTORE -> SettingsBackup.fillRestoreList(this, root)
             SPONSOR -> SponsorPage.fill(this, root)
             ADVANCED -> advanced(root)
+            CHANGELOG -> ChangelogPage.fill(this, root)
             PATCH_WIZARD -> PatchWizardPage.fill(this, root)
         }
         setContentView(ScrollView(this).apply { addView(root) })
@@ -322,6 +346,28 @@ class SettingsActivity : Activity() {
     }
 
     private fun renderStatus(receipt: StatusReceipt, installed: ApkPatcher.DoubaoStatus) {
+        val incomingDates = receipt.extras?.getString(SponsorPromptPolicy.EXTRA_ACTIVE_DATES)
+        if (!incomingDates.isNullOrBlank()) {
+            val existingCsv = prefs.getString(SponsorPromptPolicy.PREF_USAGE_DATES, "").orEmpty()
+            val existingTotal = prefs.getInt(SponsorPromptPolicy.PREF_ACTIVE_DAYS, 0)
+            val merged = SponsorPromptPolicy.mergeDates(existingCsv, existingTotal, incomingDates)
+            if (merged.csv != existingCsv || merged.totalDays != existingTotal) {
+                prefs.edit()
+                    .putString(SponsorPromptPolicy.PREF_USAGE_DATES, merged.csv)
+                    .putInt(SponsorPromptPolicy.PREF_ACTIVE_DAYS, merged.totalDays)
+                    .apply()
+            }
+        }
+        if (prefs.getBoolean("runLog", false)) {
+            android.util.Log.i(
+                "DoubaoA11y",
+                "首页使用统计：活跃天数=${prefs.getInt(SponsorPromptPolicy.PREF_ACTIVE_DAYS, 0)}（日期=${prefs.getString(SponsorPromptPolicy.PREF_USAGE_DATES, "")}），" +
+                    "打开次数=${prefs.getInt(SponsorPromptPolicy.PREF_OPEN_COUNT, 0)}，" +
+                    "已提示天数=${prefs.getInt(SponsorPromptPolicy.PREF_LAST_DAY_MILESTONE, 0)}，" +
+                    "已提示次数=${prefs.getInt(SponsorPromptPolicy.PREF_LAST_OPEN_MILESTONE, 0)}，" +
+                    "不再提示=${prefs.getBoolean(SponsorPromptPolicy.PREF_NEVER, false)}"
+            )
+        }
         val decision = HomeStatusPolicy.decide(installed, receipt.forPolicy(), prefs.getBoolean("moduleOn", true))
         status?.text = decision.text
         status?.announceForAccessibility(decision.text)
@@ -340,7 +386,9 @@ class SettingsActivity : Activity() {
             if (decision.conclusive && runtime.active == true && receipt.freshForLayout) {
                 layoutPreset.connected(installed.versionCode)
             }
+            sponsorPrompt.onNormalHome()
         } else {
+            sponsorPrompt.invalidate()
             if (decision.conclusive) prefs.edit().putInt("lastVersionCode", ConfigSpec.MODULE_VERSION_CODE).apply()
             if (dismissedAbnormalText != decision.text && !Updater.showing(this) && Disclaimer.agreed(this)) {
                 showAbnormalStatusDialog(decision)
@@ -427,6 +475,7 @@ class SettingsActivity : Activity() {
     // ---------------- 高级 ----------------
 
     private fun advanced(root: LinearLayout) {
+        root.addView(entry(CHANGELOG))
         addGroup(root, Group.MAIN)
         root.addView(entry(PATCH_WIZARD))
 
@@ -730,6 +779,7 @@ class SettingsActivity : Activity() {
         val layoutDeadline = android.os.SystemClock.elapsedRealtime() + LayoutPreset.TIMEOUT
         if (homeQuery) {
             layoutPreset.invalidate()
+            sponsorPrompt.invalidate()
             hideFix()
             status?.text = HomeStatusPolicy.QUERYING
         }

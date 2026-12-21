@@ -48,7 +48,11 @@ internal class PresetToolbar(private val ctx: Context, private val jni: Any) {
         return Bar(names, if (hide) ordered + HIDE else ordered, hide, alignment)
     }
 
-    fun factory(): Boolean {
+    /**
+     * 仅当豆包原生工具栏仍是出厂默认（大语音条 + 收起键）时返回 true；
+     * 用户一旦自行调整过工具栏（或已应用过推荐工具栏），不再检测也不再提示修改。
+     */
+    fun isFactoryDefault(): Boolean {
         check(ToolbarInject.presetReady)
         val bar = snapshot()
         val merged = snapshot(merged = true)
@@ -74,6 +78,9 @@ internal class PresetToolbar(private val ctx: Context, private val jni: Any) {
     }
 
     fun apply() {
+        val prevNative = snapshot().visible
+        val prevOrder = Config.s("toolbarCustomOrder")
+        val prevKeys = ConfigSpec.TOOLBAR_TOGGLE_KEYS.filter { Config.b(it) }.toSet()
         try {
             replaceNative(listOf(CLIPBOARD, HIDE))
             Config.savePresetToolbar(ctx, toolbarOrder.joinToString(","), toolbarKeys)
@@ -81,9 +88,9 @@ internal class PresetToolbar(private val ctx: Context, private val jni: Any) {
             check(Config.s("toolbarCustomOrder") == toolbarOrder.joinToString(","))
             check(snapshot(merged = true).visible == toolbarOrder)
         } catch (t: Throwable) {
-            // 调用者刚刚完整核对过出厂快照。跨进程提交失败时尽量恢复两端。
-            runCatching { replaceNative(factoryVisible) }.onFailure { L.hookError("恢复原生工具栏", it) }
-            runCatching { Config.savePresetToolbar(ctx, "", emptySet()) }.onFailure { L.hookError("恢复模块工具栏", it) }
+            // 跨进程提交失败时尽量恢复操作前的原生与模块工具栏状态。
+            runCatching { replaceNative(prevNative) }.onFailure { L.hookError("恢复原生工具栏", it) }
+            runCatching { Config.savePresetToolbar(ctx, prevOrder, prevKeys) }.onFailure { L.hookError("恢复模块工具栏", it) }
             ToolbarInject.refreshToolbar()
             throw t
         }

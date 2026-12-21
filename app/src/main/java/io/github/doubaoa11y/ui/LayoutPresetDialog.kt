@@ -18,7 +18,11 @@ import io.github.doubaoa11y.LayoutPreset
 import io.github.doubaoa11y.LayoutPresetSession
 import io.github.doubaoa11y.SettingsProvider
 
-internal class LayoutPresetDialog(private val a: SettingsActivity, private val session: LayoutPresetSession) {
+internal class LayoutPresetDialog(
+    private val a: SettingsActivity,
+    private val session: LayoutPresetSession,
+    private val onIdle: () -> Unit = {},
+) {
     private var version = 0L
     private var needsCheck = false
     private var token: String? = null
@@ -27,8 +31,11 @@ internal class LayoutPresetDialog(private val a: SettingsActivity, private val s
     private var deferredResult: String? = null
     private val main = Handler(Looper.getMainLooper())
 
-    private fun ready(defaults: Int, known: Int = LayoutPreset.ALL, showingOwnDialog: Boolean = false) = LayoutPreset.mayOffer(
-        known, defaults, version > 0L && a.currentPage == SettingsActivity.HOME &&
+    fun isBusyOrShown(): Boolean =
+        needsCheck || token != null || applying || dialog?.isShowing == true || deferredResult != null || session.shown
+
+    private fun ready(mismatch: Int, known: Int = LayoutPreset.ALL, showingOwnDialog: Boolean = false) = LayoutPreset.mayOffer(
+        known, mismatch, version > 0L && a.currentPage == SettingsActivity.HOME &&
             !a.isDestroyed && !a.isFinishing && a.prefs.getBoolean("moduleOn", true),
         Disclaimer.agreed(a), Updater.showing(a) || (!showingOwnDialog && !a.hasWindowFocus()),
         a.prefs.getBoolean(LayoutPreset.NEVER, false), session.shown && !showingOwnDialog
@@ -62,27 +69,37 @@ internal class LayoutPresetDialog(private val a: SettingsActivity, private val s
             AlertDialog.Builder(a).setTitle("布局更改结果").setMessage(it).setPositiveButton("知道了", null).show()
             return
         }
-        if (!needsCheck || token != null || !ready(LayoutPreset.ALL)) return
+        if (!needsCheck || token != null || !ready(LayoutPreset.ALL)) {
+            if (needsCheck && token == null && (a.prefs.getBoolean(LayoutPreset.NEVER, false) || session.shown)) {
+                needsCheck = false
+                onIdle()
+            }
+            return
+        }
         needsCheck = false
         request(0) { reply ->
-            val defaults = reply?.getInt(LayoutPreset.DEFAULTS, -1) ?: -1
-            if (ready(defaults, reply?.getInt(LayoutPreset.KNOWN, -1) ?: -1)) show()
-            else if (defaults == LayoutPreset.ALL && !a.hasWindowFocus()) needsCheck = true
+            val known = reply?.getInt(LayoutPreset.KNOWN, -1) ?: -1
+            val mismatch = reply?.getInt(LayoutPreset.MISMATCH, -1) ?: -1
+            if (ready(mismatch, known)) show(mismatch)
+            else if (LayoutPreset.hasMismatch(known, mismatch) && !a.hasWindowFocus()) needsCheck = true
+            else onIdle()
         }
     }
 
-    private fun show() {
+    private fun show(mismatch: Int) {
+        val items = LayoutItem.entries.filter { it.bit and mismatch != 0 }
+        if (items.isEmpty()) return
         val content = LinearLayout(a).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(a.pad, a.pad, a.pad, 0)
         }
-        content.addView(a.note("检测到豆包输入法目前还是默认布局，无障碍体验不佳，是否一键更改为作者推荐布局？"))
+        content.addView(a.note("检测到豆包输入法有 ${items.size} 项设置不符合推荐配置，无障碍体验可能受影响，是否一键更改为作者推荐配置？"))
         fun box(label: String, checked: Boolean) = CheckBox(a).apply {
             text = label
             isChecked = checked
             content.addView(this)
         }
-        val boxes = LayoutItem.entries.associateWith { box(it.label, true) }
+        val boxes = items.associateWith { box(it.label, true) }
         val never = box("不再提示", false)
         fun remember() {
             if (never.isChecked) a.prefs.edit().putBoolean(LayoutPreset.NEVER, true).apply()
@@ -115,7 +132,7 @@ internal class LayoutPresetDialog(private val a: SettingsActivity, private val s
         fun names(bits: Int) = LayoutItem.entries.filter { it.bit and bits != 0 }.joinToString("、") { it.shortName }
         return listOfNotNull(
             if (done != 0) "已生效：${names(done)}。" else null,
-            if (done != mask) "未能确认：${names(mask xor done)}。请在豆包设置中核对。若五项仍是默认布局，可重新打开模块再试。" else null
+            if (done != mask) "未能确认：${names(mask xor done)}。请在豆包设置中核对，或重新打开模块再试。" else null
         ).joinToString("\n")
     }
 

@@ -21,7 +21,7 @@ internal object NativeLayoutPreset {
     private val int = Int::class.javaPrimitiveType!!
     private val bool = Boolean::class.javaPrimitiveType!!
 
-    private data class Setting(val factory: () -> Boolean, val apply: () -> Unit)
+    private data class Setting(val matches: () -> Boolean, val apply: () -> Unit)
 
     fun handle(ctx: Context, intent: Intent): Bundle {
         val token = requireNotNull(intent.getStringExtra(LayoutPreset.TOKEN))
@@ -44,26 +44,24 @@ internal object NativeLayoutPreset {
         val loader = cls.classLoader!!
         val config = loader.loadClass(SETTINGS_CLASS)
         val reader = staticMethod(config, "d", Any::class.java, string)
-        val factory = xmlDefaults(ctx)
 
-        fun read(key: String): Any {
+        fun read(key: String, expectedType: Class<*>): Any {
             val value = checkNotNull(reader.invoke(null, key))
-            check(value.javaClass == factory.getValue(key).javaClass)
+            check(value.javaClass == expectedType)
             return value
         }
 
         fun setting(key: String, desired: Any, write: () -> Unit): Setting = Setting(
             {
-                check(factory.getValue(key).javaClass == desired.javaClass)
-                read(key) == factory.getValue(key)
+                read(key, desired.javaClass) == desired
             },
             {
-                if (read(key) != desired) write()
-                check(read(key) == desired)
+                if (read(key, desired.javaClass) != desired) write()
+                check(read(key, desired.javaClass) == desired)
             }
         )
         fun resolve(item: LayoutItem): Setting = when (item) {
-            LayoutItem.TOOLBAR -> PresetToolbar(ctx, jni).let { bar -> Setting(bar::factory, bar::apply) }
+            LayoutItem.TOOLBAR -> PresetToolbar(ctx, jni).let { bar -> Setting({ !bar.isFactoryDefault() }, bar::apply) }
             LayoutItem.PINYIN -> {
                 val update = staticMethod(cls, "updateSettingsValue", Void.TYPE, string, int)
                 setting(PINYIN, 0) { update.invoke(null, PINYIN, 0) }
@@ -79,29 +77,29 @@ internal object NativeLayoutPreset {
             LayoutItem.SPELL -> {
                 val update = staticMethod(cls, "updateSettingsStringValue", Void.TYPE, string, string)
                 val spell = setting(SPELL, "ZRM") { update.invoke(null, SPELL, "ZRM") }
-                Setting({ read(MODE) is Int && spell.factory() }, {
-                    val before = read(MODE)
+                Setting({ read(MODE, Int::class.javaObjectType) is Int && spell.matches() }, {
+                    val before = read(MODE, Int::class.javaObjectType)
                     spell.apply()
-                    check(read(MODE) == before)
+                    check(read(MODE, Int::class.javaObjectType) == before)
                 })
             }
         }
 
         val settings = mutableMapOf<LayoutItem, Setting>()
-        var defaults = 0
+        var mismatch = 0
         var known = 0
         for (item in LayoutItem.entries) {
             try {
                 val value = resolve(item)
-                if (value.factory()) defaults = defaults or item.bit
+                if (!value.matches()) mismatch = mismatch or item.bit
                 known = known or item.bit
                 settings[item] = value
             } catch (t: Throwable) {
                 L.hookError("推荐布局：无法确认${item.shortName}", t)
             }
         }
-        L.i("推荐布局检测：known=$known defaults=$defaults（全部=${LayoutPreset.ALL}）")
-        result.putInt(LayoutPreset.DEFAULTS, defaults)
+        L.i("推荐布局检测：known=$known mismatch=$mismatch（全部=${LayoutPreset.ALL}）")
+        result.putInt(LayoutPreset.MISMATCH, mismatch)
         result.putInt(LayoutPreset.KNOWN, known)
         if (apply) {
             var done = 0
@@ -123,40 +121,4 @@ internal object NativeLayoutPreset {
         type.getDeclaredMethod(name, *args).also {
             require(Modifier.isPublic(it.modifiers) && Modifier.isStatic(it.modifiers) && it.returnType == returns)
         }
-
-    /** 优先从宿主 XML 读取默认值，读不到时回退已知的出厂默认值，不因新版 XML 微调罢工。 */
-    private fun xmlDefaults(ctx: Context): Map<String, Any> {
-        val values = mutableMapOf<String, Any>(
-            PINYIN to 0,
-            SYMBOLS to 0,
-            ENTER to false,
-            SPELL to "",
-            MODE to 0
-        )
-        runCatching {
-            val expected = values.keys.toSet()
-            val ns = "http://schemas.app.com/apk/res-auto"
-            val res = ctx.resources
-            val xmlId = res.getIdentifier("settings_preferences", "xml", ctx.packageName)
-            if (xmlId == 0) return@runCatching
-            res.getXml(xmlId).use { xml ->
-                while (xml.next() != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
-                    if (xml.eventType != org.xmlpull.v1.XmlPullParser.START_TAG) continue
-                    val id = xml.getAttributeResourceValue(ns, "key", 0)
-                    if (id == 0) continue
-                    val key = res.getString(id)
-                    if (key !in expected) continue
-                    val raw = xml.getAttributeValue(ns, "defaultValue") ?: continue
-                    val value: Any = when (xml.name) {
-                        "BooleanPreference" -> raw.toBooleanStrict()
-                        "IntPreference" -> raw.toInt()
-                        "StringPreference" -> raw
-                        else -> continue
-                    }
-                    values[key] = value
-                }
-            }
-        }
-        return values
-    }
 }

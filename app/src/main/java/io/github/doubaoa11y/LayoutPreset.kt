@@ -13,19 +13,20 @@ internal object LayoutPreset {
     const val NEVER = "layoutPresetNever"
     const val TOKEN = "layoutPresetToken"
     const val MASK = "layoutPresetMask"
-    const val DEFAULTS = "layoutPresetDefaults"
+    const val MISMATCH = "layoutPresetMismatch"
     const val KNOWN = "layoutPresetKnown"
     const val DONE = "layoutPresetDone"
     const val TIMEOUT = 5000L
     val toolbarKeys = setOf("screenToolbar", "clearToolbar", "undoToolbar")
     val toolbarOrder = listOf("btn_toolbar_clipboard", "btn_a11y_upper_gesture", "btn_a11y_clear_text", "btn_a11y_undo", "btn_hide")
 
-    // 缺项、未知值、部分默认或旧协议的空回执都不能放行。
-    fun allFactory(known: Int, defaults: Int) = known == ALL && defaults == ALL
+    // 至少有一项已确认不符合推荐配置，且回执字段有效（拒绝越界位与旧协议空回执）。
+    fun hasMismatch(known: Int, mismatch: Int): Boolean =
+        known in 1..ALL && mismatch in 1..ALL && (mismatch and known.inv()) == 0
 
-    fun mayOffer(known: Int, defaults: Int, connectedHome: Boolean, agreed: Boolean, busy: Boolean,
+    fun mayOffer(known: Int, mismatch: Int, connectedHome: Boolean, agreed: Boolean, busy: Boolean,
                  never: Boolean, shown: Boolean): Boolean =
-        allFactory(known, defaults) && connectedHome && agreed && !busy && !never && !shown
+        hasMismatch(known, mismatch) && connectedHome && agreed && !busy && !never && !shown
 }
 
 /** 首页和各级设置是不同 Activity。只在最后一页离开前台时结束会话。 */

@@ -158,6 +158,9 @@ object ServiceHooks {
         cancelFinish()
         if (!windowShown) { generation++; Config.allowProbe() }
         windowShown = true
+        if (VirtualKeys.enabled && A11yState.recording) {
+            guarded("UsageTracker.recordToday") { UsageTracker.recordToday(appContext) }
+        }
         guarded("ReaderControl.shown") { ReaderControl.shown() }
         guarded("TatansBridge.onShown") { TatansBridge.onShown() }
     }
@@ -334,6 +337,7 @@ object ServiceHooks {
         if (intent.hasExtra(key)) putLong(key, intent.getLongExtra(key, -1))
         if (intent.getStringExtra(ConfigSpec.EXTRA_CMD) == ConfigSpec.CMD_STATUS) {
             putString(ModuleRuntime.EXTRA, runtimeMode(context).name)
+            putString(io.github.doubaoa11y.SponsorPromptPolicy.EXTRA_ACTIVE_DATES, UsageTracker.datesCsv(context))
         }
         putInt("moduleVersion", ConfigSpec.MODULE_VERSION_CODE)
         putBoolean("active", VirtualKeys.enabled)
@@ -545,5 +549,5 @@ object ServiceHooks {
     }
 
     fun status(ctx: Context): String =
-        "模块已在豆包输入法中加载。${versionInfo(ctx)}。${A11yState.describe()}。${Hooker.summary()}。${KeyboardViewHooks.status()}"
+        "模块已在豆包输入法中加载。${versionInfo(ctx)}。${A11yState.describe()}。${Hooker.summary()}。${KeyboardViewHooks.status()}。活跃日期=${UsageTracker.datesCsv(ctx)}"
 }
