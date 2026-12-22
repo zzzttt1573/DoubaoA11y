@@ -226,6 +226,7 @@ object KeyboardViewHooks {
     fun endTouchWindow() {
         stream = null
         VirtualKeys.cancelExplore()
+        HardwareKeys.reset()
         FullscreenTouch.reset()
     }
 

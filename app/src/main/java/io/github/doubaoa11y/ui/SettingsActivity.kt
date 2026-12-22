@@ -39,6 +39,7 @@ class SettingsActivity : Activity() {
         const val EXTRA_PAGE = "page"
         const val HOME = "home"
         const val INPUT = "input"
+        const val HWKEYS = "hwkeys"
         const val CANDIDATE = "candidate"
         const val STATE = "state"
         const val SOUND = "sound"
@@ -180,6 +181,7 @@ class SettingsActivity : Activity() {
 
     fun titleOf(p: String) = when (p) {
         INPUT -> "输入方式"
+        HWKEYS -> "硬件键盘快捷键"
         CANDIDATE -> "候选与朗读"
         STATE -> "提示与震动"
         SOUND -> "自定义音效"
@@ -233,6 +235,40 @@ class SettingsActivity : Activity() {
                 root.addView(remap, matchWidth())
                 root.addView(scheme, matchWidth())
                 root.addView(note(ConfigSpec.SHUANGPIN_HINT))
+                root.addView(heading("硬件键盘"))
+                root.addView(entry(HWKEYS))
+            }
+            HWKEYS -> {
+                root.addView(note("读屏开启且软键盘弹出时，实体键盘的字母、数字、空格、删除、回车去点屏幕键盘上的同名键。" +
+                    "功能键、方向键、Insert 和 Shift 组合可以设单击和长按两个动作；字母数字标点是正常输入，不开放。" +
+                    "长按动作为“语音输入”时，按住开始说话、松手上屏。"))
+                val configured = ConfigSpec.HW_KEY_SLOTS.filter { s ->
+                    prefs.getInt(s.key, s.default) != ConfigSpec.ACT_NONE ||
+                    prefs.getInt(ConfigSpec.longKey(s.key), ConfigSpec.ACT_NONE) != ConfigSpec.ACT_NONE
+                }
+                root.addView(heading("已设置的键（${configured.size}）"))
+                if (configured.isEmpty()) root.addView(note("还没有快捷键。点下面的“添加快捷键”开始。"))
+                for (s in configured) root.addView(hwSlotRow(s), matchWidth())
+                root.addView(button("添加快捷键") { hwLearnDialog() })
+                root.addView(choice(ConfigSpec.intItems.first { it.key == "hwLongPressMs" }))
+                root.addView(button("全部恢复默认") {
+                    AlertDialog.Builder(this)
+                        .setTitle("恢复默认")
+                        .setMessage("确定要把所有硬件键盘快捷键恢复为默认动作吗？")
+                        .setPositiveButton("恢复") { _, _ ->
+                            val e = prefs.edit()
+                            for (s in ConfigSpec.HW_KEY_SLOTS) {
+                                e.putInt(s.key, s.default)
+                                e.putInt(ConfigSpec.longKey(s.key), ConfigSpec.ACT_NONE)
+                            }
+                            e.apply()
+                            send(null)
+                            rebuild()
+                            toast("快捷键已恢复默认")
+                        }
+                        .setNegativeButton("取消", null)
+                        .show()
+                })
             }
             CANDIDATE -> {
                 addKeys(root, "charExplain", "explainMaxLen", "candidateNavMode")
@@ -626,6 +662,106 @@ class SettingsActivity : Activity() {
         }
     }
 
+    /** 列表里的一行：“F2 单击：语音输入，长按：未指定” */
+    private fun hwSlotRow(s: ConfigSpec.HwKeySlot): View {
+        val b = Button(this)
+        fun name(v: Int) = ConfigSpec.actionName(v)
+        fun label(): String {
+            val c = prefs.getInt(s.key, s.default)
+            val l = prefs.getInt(ConfigSpec.longKey(s.key), ConfigSpec.ACT_NONE)
+            val parts = ArrayList<String>()
+            if (c != ConfigSpec.ACT_NONE) parts.add("单击：${name(c)}")
+            if (l != ConfigSpec.ACT_NONE) parts.add("长按：${name(l)}")
+            return "${s.label}，${parts.joinToString("，")}"
+        }
+        b.text = label()
+        b.isAllCaps = false
+        b.setOnClickListener {
+            val items = arrayOf("替换单击功能", "替换长按功能", "删除这个键")
+            AlertDialog.Builder(this)
+                .setTitle("${s.label}：${label().substringAfter("，")}")
+                .setItems(items) { _, which ->
+                    when (which) {
+                        0 -> hwPickAction(s, false)
+                        1 -> hwPickAction(s, true)
+                        2 -> AlertDialog.Builder(this)
+                            .setMessage("删除 ${s.label} 的单击和长按？")
+                            .setPositiveButton("删除") { _, _ ->
+                                prefs.edit().putInt(s.key, ConfigSpec.ACT_NONE).putInt(ConfigSpec.longKey(s.key), ConfigSpec.ACT_NONE).apply()
+                                send(null)
+                                rebuild()
+                            }
+                            .setNegativeButton("取消", null)
+                            .show()
+                    }
+                }
+                .setNegativeButton("取消", null)
+                .show()
+        }
+        return b
+    }
+    /** 弹出动作单选；长按位不含语音以外的全部动作，单击位不含语音 */
+    private fun hwPickAction(s: ConfigSpec.HwKeySlot, long: Boolean) {
+        val opts = if (long) ConfigSpec.HW_LONG_ACTIONS else ConfigSpec.HW_CLICK_ACTIONS
+        val key = if (long) ConfigSpec.longKey(s.key) else s.key
+        val cur = prefs.getInt(key, ConfigSpec.ACT_NONE).let { v -> if (opts.none { it.first == v }) ConfigSpec.ACT_NONE else v }
+        val idx = opts.indexOfFirst { it.first == cur }.let { if (it < 0) 0 else it }
+        AlertDialog.Builder(this)
+            .setTitle("${s.label} ${if (long) "长按" else "单击"}：选择功能")
+            .setSingleChoiceItems(opts.map { it.second }.toTypedArray(), idx) { d, which ->
+                prefs.edit().putInt(key, opts[which].first).apply()
+                d.dismiss()
+                send(null)
+                rebuild()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+    /** 按键学习：弹窗等用户按一个键，合法就问单击\/长按，不合法就说原因继续等 */
+    private fun hwLearnDialog() {
+        val tv = android.widget.TextView(this).apply {
+            text = "请按下要设为快捷键的键。可以按住 Shift 再按。\n字母、数字、标点不能当快捷键。"
+            textSize = 18f
+            setPadding(48, 32, 48, 32)
+        }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("添加快捷键")
+            .setView(tv)
+            .setNegativeButton("取消", null)
+            .create()
+        dlg.setOnKeyListener { _, code, event ->
+            if (event.action != android.view.KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+            if (code == android.view.KeyEvent.KEYCODE_ESCAPE || code == android.view.KeyEvent.KEYCODE_BACK) return@setOnKeyListener false
+            val shift = event.isShiftPressed
+            val slot = ConfigSpec.hwKeySlot(code, shift)
+            if (slot == null) {
+                val why = when {
+                    code in android.view.KeyEvent.KEYCODE_A..android.view.KeyEvent.KEYCODE_Z && !shift -> "字母是正常输入，不能当快捷键。按住 Shift 再按可以。"
+                    code in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9 && !shift -> "数字是正常输入，不能当快捷键。"
+                    shift -> "Shift+这个键不在可绑定范围内。可用：F1-F12、Q 到 P。"
+                    else -> "这个键不能当快捷键。可用：F1-F12、方向键、Insert、Esc。"
+                }
+                tv.text = "${why}\n请重新按。"
+                toast(why)
+                true
+            } else {
+                dlg.dismiss()
+                hwAskClickOrLong(slot)
+                true
+            }
+        }
+        dlg.show()
+    }
+    /** 键合法：问单击还是长按 */
+    private fun hwAskClickOrLong(slot: ConfigSpec.HwKeySlot) {
+        AlertDialog.Builder(this)
+            .setTitle("${slot.label}：设为哪种效果")
+            .setItems(arrayOf("单击", "长按")) { _, which ->
+                hwPickAction(slot, which == 1)
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
     /** 选择项：按钮显示当前值，点一下弹出单选框 */
     private fun choice(item: ConfigSpec.IntItem): View {
         val b = Button(this)

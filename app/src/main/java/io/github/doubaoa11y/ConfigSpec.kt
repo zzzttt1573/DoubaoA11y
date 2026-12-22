@@ -70,7 +70,7 @@ object ConfigSpec {
     const val SETTINGS_PREFS = "settings"
 
     /** 设置页里的分组；FIXED 不显示，永远用默认值 */
-    enum class Group { MAIN, LOG, INPUT, KEY_CHANGES, HOLD, FAST, CANDIDATE, STATE, VIBRATE, GESTURE, INTERNAL, DEBUG, FIXED }
+    enum class Group { MAIN, LOG, INPUT, KEY_CHANGES, HOLD, FAST, CANDIDATE, STATE, VIBRATE, GESTURE, HWKEYS, INTERNAL, DEBUG, FIXED }
 
     const val SHUANGPIN_MS = 0
     const val SHUANGPIN_SOGOU = 1
@@ -113,6 +113,12 @@ object ConfigSpec {
         Item("logText", "日志包含输入的文字", false, Group.LOG,
             "提示：默认把打的字和语音识别的文字换成星号。排查语音、候选的问题时，作者可能会请你打开"),
         Item("shuangpinRemap", "双拼键位更改", false, Group.KEY_CHANGES),
+        // 硬件键盘：读屏开着且软键盘弹出时，物理键去点屏幕键盘上的同名键
+        Item("hwKeys", "硬件键盘模拟按键", true, Group.INPUT,
+            "提示：连接实体键盘时，按字母、数字去点屏幕键盘上的同名键，空格上屏，按住 F2 说话。" +
+                "Shift+F1 到 F12 粘贴剪贴板第 1 到 12 条，Shift+Q 到 O 粘贴常用语第 1 到 9 条，Shift+P 智能整理。" +
+                "方向键左右移字符、上下移句，Insert 进入或退出选择模式，选择时方向键变成扩选。" +
+                "只在读屏开启且软键盘弹出时生效"),
         // 延迟调整
         Item("symbolScroll", "符号区域停留翻页", true, Group.HOLD),
         // 快速输入（触摸直接到键盘时）
@@ -427,6 +433,20 @@ object ConfigSpec {
     const val ACT_PREV_CANDIDATE = 56
     const val ACT_NEXT_CANDIDATE = 57
     const val ACT_TOGGLE_SINGLE_CANDIDATE = 58
+    // 硬件键盘：直接粘贴豆包剪贴板第 N 条（1 起）
+    const val ACT_CLIP_BASE = 59
+    const val ACT_CLIP_COUNT = 12
+    // 硬件键盘：直接粘贴常用语第 N 条（1 起）
+    const val ACT_PHRASE_BASE = 71
+    const val ACT_PHRASE_COUNT = 9
+    fun isClipAction(a: Int) = a in ACT_CLIP_BASE until ACT_CLIP_BASE + ACT_CLIP_COUNT
+    fun isPhraseAction(a: Int) = a in ACT_PHRASE_BASE until ACT_PHRASE_BASE + ACT_PHRASE_COUNT
+    fun clipIndexOf(a: Int) = a - ACT_CLIP_BASE + 1
+    fun phraseIndexOf(a: Int) = a - ACT_PHRASE_BASE + 1
+    /** 硬件键盘专用动作：只在快捷键里能选，不进手势和编辑菜单 */
+    val HW_ACTIONS: List<Pair<Int, String>> =
+        (1..ACT_CLIP_COUNT).map { ACT_CLIP_BASE + it - 1 to "粘贴剪贴板第${it}条" } +
+            (1..ACT_PHRASE_COUNT).map { ACT_PHRASE_BASE + it - 1 to "粘贴常用语第${it}条" }
 
     /**
      * 动作表：id 到名字。设置页和豆包进程都用这一份。
@@ -491,9 +511,52 @@ object ConfigSpec {
 
     val CANDIDATE_ACTIONS: List<Pair<Int, String>> =
         listOf(ACT_NONE to "未指定") + CANDIDATE_ONLY_ACTIONS + ACTIONS.filter { it.first != ACT_NONE }
+    /** 硬件键盘快捷键能选的全部动作：未指定 + 剪贴板/常用语序号 + 通用动作 */
+    val HW_KEY_ACTIONS: List<Pair<Int, String>> = listOf(ACT_NONE to "未指定") + HW_ACTIONS + ACTIONS.filter { it.first != ACT_NONE }
+    /** 单击位可选动作：不含语音输入（语音必须按住，只能绑长按） */
+    val HW_CLICK_ACTIONS: List<Pair<Int, String>> = HW_KEY_ACTIONS.filter { it.first != ACT_VOICE }
+    /** 长按位可选动作：全部动作，含语音输入（按住 N 毫秒开始录音，松手上屏） */
+    val HW_LONG_ACTIONS: List<Pair<Int, String>> = HW_KEY_ACTIONS
+    /** 槽位的长按动作设置键 */
+    fun longKey(slotKey: String): String = slotKey + "L"
+    const val HW_LONG_PRESS_DEFAULT_MS = 500
+    val HW_LONG_PRESS_OPTIONS: List<Pair<Int, String>> = listOf(
+        200 to "200 毫秒", 300 to "300 毫秒", 400 to "400 毫秒", 500 to "500 毫秒（默认）",
+        700 to "700 毫秒", 1000 to "1 秒", 1500 to "1.5 秒", 2000 to "2 秒",
+    )
 
+    /**
+     * 硬件键盘快捷键槽位：设置键、显示名、keyCode、是否需要 Shift、默认动作。
+     *
+     * 只有这些键能绑定：功能键、方向键、Insert 和 Shift+功能键/Shift+Q..P。
+     * 字母、数字、标点是正常输入，不开放；Shift+字母是大写、Shift+数字是符号，也不开放。
+     * 用户只能在槽位里换动作，不能换键，所以不存在组合键冲突，也不会把输入键抢走。
+     * F2 的默认是语音输入（按住说话），其他 F 键默认不指定。
+     */
+    data class HwKeySlot(val key: String, val label: String, val keyCode: Int, val shift: Boolean, val default: Int)
+
+    val HW_KEY_SLOTS: List<HwKeySlot> = run {
+        val f = android.view.KeyEvent::class.java
+        val fk = (1..12).map { f.getField("KEYCODE_F$it").getInt(null) }
+        val row = listOf("Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P").map { f.getField("KEYCODE_$it").getInt(null) }
+        val out = ArrayList<HwKeySlot>()
+        for (i in 0 until 12) out.add(HwKeySlot("hwkF${i + 1}", "F${i + 1}", fk[i], false, if (i == 1) ACT_VOICE else ACT_NONE))
+        for (i in 0 until 12) out.add(HwKeySlot("hwkSF${i + 1}", "Shift+F${i + 1}", fk[i], true, ACT_CLIP_BASE + i))
+        for (i in 0 until 9) out.add(HwKeySlot("hwkSQ$i", "Shift+${"QWERTYUIO"[i]}", row[i], true, ACT_PHRASE_BASE + i))
+        out.add(HwKeySlot("hwkSP", "Shift+P", row[9], true, ACT_SMART_ORGANIZE))
+        out.add(HwKeySlot("hwkInsert", "Insert", f.getField("KEYCODE_INSERT").getInt(null), false, ACT_SELECT_TEXT))
+        out.add(HwKeySlot("hwkLeft", "左方向键", f.getField("KEYCODE_DPAD_LEFT").getInt(null), false, ACT_PREV_CHAR))
+        out.add(HwKeySlot("hwkRight", "右方向键", f.getField("KEYCODE_DPAD_RIGHT").getInt(null), false, ACT_NEXT_CHAR))
+        out.add(HwKeySlot("hwkUp", "上方向键", f.getField("KEYCODE_DPAD_UP").getInt(null), false, ACT_PREV_SENTENCE))
+        out.add(HwKeySlot("hwkDown", "下方向键", f.getField("KEYCODE_DPAD_DOWN").getInt(null), false, ACT_NEXT_SENTENCE))
+        out
+    }
+    /** 按键查槽位：先找 Shift 组合，再找单键 */
+    fun hwKeySlot(code: Int, shift: Boolean): HwKeySlot? =
+        HW_KEY_SLOTS.firstOrNull { it.keyCode == code && it.shift == shift }
     fun actionName(id: Int): String =
         CANDIDATE_ONLY_ACTIONS.firstOrNull { it.first == id }?.second
+            ?: HW_ACTIONS.firstOrNull { it.first == id }?.second
             ?: ACTIONS.firstOrNull { it.first == id }?.second
             ?: "未指定"
 
@@ -745,7 +808,13 @@ object ConfigSpec {
     ) + GESTURE_SLOTS.map { (slot, name) ->
         val options = if (slot in CANDIDATE_SLOTS) CANDIDATE_ACTIONS else ACTIONS
         IntItem(gestureKey(slot), "$name", gestureDefault(slot), options, Group.GESTURE)
-    }
+    } + HW_KEY_SLOTS.map { (key, label, _, _, default) ->
+        IntItem(key, label, default, HW_KEY_ACTIONS, Group.HWKEYS)
+    } + HW_KEY_SLOTS.map { (key, label, _, _, _) ->
+        IntItem(longKey(key), "$label 长按", ACT_NONE, HW_LONG_ACTIONS, Group.HWKEYS)
+    } + listOf(
+        IntItem("hwLongPressMs", "长按判定时长", HW_LONG_PRESS_DEFAULT_MS, HW_LONG_PRESS_OPTIONS, Group.HWKEYS),
+    )
 
     val intDefaults: Map<String, Int> = intItems.associate { it.key to it.default }
 
