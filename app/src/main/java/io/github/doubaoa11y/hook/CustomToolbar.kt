@@ -90,7 +90,7 @@ object CustomToolbar {
 
     private fun labelOf(opt: View): String {
         val t = (opt.findViewById<View>(id(opt, "labelText")) as? TextView)?.text?.toString()?.trim()
-        if (!t.isNullOrEmpty()) return t.replace("(大)", "，大").replace("(小)", "，小")
+        if (!t.isNullOrEmpty()) return t.replace("(大)", "，大").replace("(中)", "，中").replace("(小)", "，小")
         return ViewA11yHooks.mappedName(opt) ?: "工具"
     }
 

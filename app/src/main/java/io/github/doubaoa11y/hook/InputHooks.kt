@@ -51,19 +51,44 @@ object InputHooks {
     /**
      * 豆包键盘里自带编辑框的输入连接：超级联想的指令框打开时，打字和语音写给它，
      * 不经过 getCurrentInputConnection，要按类名单独 hook（说完再上屏才管得到）。
+     * 1.5.11 起统一抽到基类 InternalEditorEditText.onCreateInputConnection，动态挂接返回实例的类；
+     * 旧版本继续按 InputConnection 子类校验后兜底 hook。
      */
+    private val innerEditorViews = listOf(
+        "com.bytedance.android.input.keyboard.internaleditor.InternalEditorEditText",
+    )
     private val innerConnections = listOf(
+        "com.bytedance.android.input.keyboard.internaleditor.InternalEditorEditText\$a",
         "com.bytedance.android.input.keyboard.superassociation.SuperAssociationEditText\$b",
     )
 
     fun installInner(cl: ClassLoader) {
+        var hooked = false
+        for (name in innerEditorViews) {
+            try {
+                val cls = Hooker.findClassQuiet(name, cl) ?: continue
+                if (Hooker.method(cls, "onCreateInputConnection", arrayOf(android.view.inputmethod.EditorInfo::class.java),
+                        SafeHook("InnerEditor.onCreateInputConnection", after = { p ->
+                            val ic = p.result as? InputConnection ?: return@SafeHook
+                            hookClass(ic.javaClass)
+                        }))) {
+                    hooked = true
+                }
+            } catch (t: Throwable) {
+                L.hookError("InputHooks.installInnerView", t)
+            }
+        }
         for (name in innerConnections) {
             try {
-                Hooker.findClassQuiet(name, cl)?.let { hookClass(it) } ?: L.w("找不到键盘内编辑框的输入连接：$name")
+                val cls = Hooker.findClassQuiet(name, cl) ?: continue
+                if (!InputConnection::class.java.isAssignableFrom(cls)) continue
+                hookClass(cls)
+                hooked = true
             } catch (t: Throwable) {
                 L.hookError("InputHooks.installInner", t)
             }
         }
+        if (!hooked) L.w("找不到键盘内编辑框的输入连接")
     }
 
     private fun hookClass(c: Class<*>) {
@@ -122,6 +147,8 @@ object InputHooks {
             } catch (t: Throwable) { L.hookError("Voice.intercept", t) }
             if (!intercepted && ic != null) {
                 val snap = when {
+                    name == "commitText" && (p.args.firstOrNull() as? CharSequence).isNullOrEmpty() ->
+                        TypingEcho.snapshotForEmptyCommit(ic)
                     name == "commitText" || name == "setComposingText" -> {
                         if (A11yState.readerOwnsEditor) {
                             p.setObjectExtra(READER_SESSION, TypingEcho.session)
@@ -149,12 +176,18 @@ object InputHooks {
                         for (listener in composingListeners) try { listener(ic, value) } catch (t: Throwable) { L.hookError("IC.composing", t) }
                     }
                     if (value.isEmpty()) EditOptions.invalidate() else EditOptions.markTyped()
-                    if (value.isNotBlank()) ClipboardNav.onTyping()
+                    if (value.isNotBlank()) {
+                        ClipboardNav.onTyping()
+                        PhraseNav.onTyping()
+                    }
                     if (name == "commitText") {
                         for (listener in commitListeners) try { listener(ic, value, p.args[1] as Int) } catch (t: Throwable) { L.hookError("IC.commit", t) }
                     }
                     val started = p.getObjectExtra(READER_SESSION) as? Long
-                    if (started != null) TypingEcho.readerWrite(ic, name, value, started)
+                    if (name == "commitText" && value.isEmpty()) {
+                        EditActions.onExternalDelete()
+                        TypingEcho.emptyCommit(ic, p.getObjectExtra(SNAPSHOT) as? TypingEcho.Snapshot)
+                    } else if (started != null) TypingEcho.readerWrite(ic, name, value, started)
                     else if (TypingEcho.observing()) TypingEcho.successful(ic, name, value, p.getObjectExtra(SNAPSHOT) as? TypingEcho.Snapshot)
                     else if (value.isNotEmpty() && InputPrivacy.mayRead() && !InputPrivacy.isCurrentPassword()) {
                         Voice.acceptSuccessfulWrite(value, name == "commitText")

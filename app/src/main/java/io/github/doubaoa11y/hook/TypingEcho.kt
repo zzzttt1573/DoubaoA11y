@@ -17,7 +17,12 @@ object TypingEcho {
     private var suppressDeleteUntil = 0L
     private var suppressInputUntil = 0L
     private var suppressInputSyncDepth = 0
-    data class Snapshot(val text: String, val selectionStart: Int = -1, val selectionEnd: Int = -1)
+    data class Snapshot(
+        val text: String,
+        val selectionStart: Int = -1,
+        val selectionEnd: Int = -1,
+        val selectedOnly: String? = null,
+    )
     private data class Composing(val start: Int, val inserted: String, val confirmedBody: String) {
         fun validIn(body: String): Boolean = body == confirmedBody && start >= 0 &&
             start + inserted.length <= body.length && body.regionMatches(start, inserted, 0, inserted.length)
@@ -54,6 +59,42 @@ object TypingEcho {
     fun snapshotForDelete(ic: InputConnection): Snapshot? {
         if (!enabled || deleteSuppressed() || !InputPrivacy.mayRead()) return null
         return readSnapshot(ic)
+    }
+    /** 豆包在存在选区时按键盘删除键会走 commitText("", 1)；超长文档无法整篇快照时退回读取选中文本。 */
+    fun snapshotForEmptyCommit(ic: InputConnection): Snapshot? {
+        if (!enabled || deleteSuppressed() || !InputPrivacy.mayRead()) return null
+        readSnapshot(ic)?.let { return it }
+        if (A11yState.readerOwnsEditor) return null
+        val selected = try {
+            ic.getSelectedText(0)?.toString()
+        } catch (_: Throwable) {
+            null
+        }
+        return if (!selected.isNullOrEmpty()) Snapshot("", -1, -1, selectedOnly = selected) else null
+    }
+    fun emptyCommit(ic: InputConnection, before: Snapshot?) {
+        val previous = composing.remove(ic)
+        Voice.acceptConfirmedCommit("")
+        if (!enabled || before == null || deleteSuppressed() || !InputPrivacy.mayRead()) return
+        if (before.selectedOnly != null) {
+            deleted(ic, before)
+            return
+        }
+        val hadSelection = before.selectionStart >= 0 && before.selectionEnd >= 0 &&
+            before.selectionStart != before.selectionEnd
+        if (!hadSelection) {
+            val after = snapshot(ic) ?: return
+            val change = EchoTextChange.between(before.text, after.text)
+            if (!EchoTextChange.shouldEchoEmptyCommit(
+                    hadSelection = false,
+                    hadComposing = previous != null,
+                    engineTyping = Candidates.engineTyping(),
+                    removed = change.removed,
+                    inserted = change.inserted,
+                )
+            ) return
+        }
+        deleted(ic, before)
     }
     fun snapshot(ic: InputConnection): Snapshot? {
         if (!observing() || !InputPrivacy.mayRead()) return null
@@ -138,7 +179,11 @@ object TypingEcho {
     }
     fun deleted(ic: InputConnection, before: Snapshot?) {
         if (!enabled || before == null || SystemClock.uptimeMillis() < suppressDeleteUntil) return
-        if (deletion?.session != session || deletion?.connection !== ic) deletion = PendingDelete(session, ic, before)
+        val existing = deletion
+        if (existing?.session != session || existing.connection !== ic ||
+            (existing.before.selectedOnly != null && before.selectedOnly == null)) {
+            deletion = PendingDelete(session, ic, before)
+        }
         main.removeCallbacks(readDeletion)
         main.postDelayed(readDeletion, 55)
     }
@@ -146,19 +191,23 @@ object TypingEcho {
         val pending = deletion ?: return@Runnable
         deletion = null
         if (!enabled || pending.session != session || SystemClock.uptimeMillis() < suppressDeleteUntil) return@Runnable
-        val after = snapshot(pending.connection) ?: return@Runnable
-        val change = EchoTextChange.between(pending.before.text, after.text)
-        if (change.removed.isEmpty() || change.inserted.isNotEmpty()) return@Runnable
-        val n = change.removed.codePointCount(0, change.removed.length)
-        val removedLabel = if (n == 1 && change.removed.length == 1) {
-            when (val ch = change.removed[0]) {
-                ' ' -> "空格"
-                '\n' -> "换行"
-                else -> Names.spoken(ch.toString())
+        val removed = if (pending.before.selectedOnly != null) {
+            val remaining = try {
+                if (A11yState.readerOwnsEditor || !InputPrivacy.mayRead()) null
+                else pending.connection.getSelectedText(0)?.toString()
+            } catch (_: Throwable) {
+                null
             }
+            if (!remaining.isNullOrEmpty()) return@Runnable
+            pending.before.selectedOnly
         } else {
-            change.removed.replace("\r\n", "\n").replace("\n", "换行")
+            val after = snapshot(pending.connection) ?: return@Runnable
+            val change = EchoTextChange.between(pending.before.text, after.text)
+            if (change.removed.isEmpty() || change.inserted.isNotEmpty()) return@Runnable
+            change.removed
         }
+        val n = removed.codePointCount(0, removed.length)
+        val removedLabel = GestureSpeechFormat.formatRemoved(removed) { Names.spoken(it) }
         Speaker.echo(GestureSpeechFormat.deleted(removedLabel, n))
     }
     /** 语音输入完成后按“语音输入上屏时朗读”开关补读上屏结果（遵守密码框门控，不再仅限天坦屏蔽态）。 */

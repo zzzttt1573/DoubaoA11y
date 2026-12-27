@@ -37,27 +37,36 @@ internal object Doubao157Hooks {
     }
 
     private fun hookSmartOrganizeFallback(cl: ClassLoader) {
-        val reasonCls = Hooker.findClass("com.bytedance.android.input.smart_organize.SmartOrganizeFallbackReason", cl) ?: return
-        val consumerCls = Hooker.findClass("com.bytedance.android.input.smart_organize.l3", cl) ?: return
-        try {
-            val m = consumerCls.declaredMethods.firstOrNull { method ->
-                val pts = method.parameterTypes
-                pts.size == 1 && pts[0] == reasonCls
-            } ?: return
-            XposedBridge.hookMethod(m, SafeHook("Doubao157.organizeFallback", after = { p ->
-                if (!A11yState.recording) return@SafeHook
-                val reason = p.args.getOrNull(0)?.toString()?.trim().orEmpty()
-                if (reason.isEmpty()) return@SafeHook
-                KeyboardOps.onOrganizeFallback(reason, fallbackMessage(reason))
-            }))
-            L.i("Doubao157Hooks：已挂接智能整理回退原因（${consumerCls.simpleName}.${m.name}）")
-        } catch (t: Throwable) {
-            L.hookError("Doubao157Hooks.organizeFallback", t)
+        val reasonCls = Hooker.findClassQuiet("com.bytedance.android.input.smart_organize.SmartOrganizeFallbackReason", cl) ?: return
+        val candidates = listOf(
+            "com.bytedance.android.input.smart_organize.y3",
+            "com.bytedance.android.input.smart_organize.l3",
+        )
+        for (name in candidates) {
+            val consumerCls = Hooker.findClassQuiet(name, cl) ?: continue
+            try {
+                val m = consumerCls.declaredMethods.firstOrNull { method ->
+                    val pts = method.parameterTypes
+                    pts.size == 1 && pts[0] == reasonCls
+                } ?: continue
+                XposedBridge.hookMethod(m, SafeHook("Doubao157.organizeFallback", after = { p ->
+                    if (!A11yState.recording) return@SafeHook
+                    val reason = p.args.getOrNull(0)?.toString()?.trim().orEmpty()
+                    if (reason.isEmpty()) return@SafeHook
+                    KeyboardOps.onOrganizeFallback(reason, fallbackMessage(reason))
+                }))
+                L.i("Doubao157Hooks：已挂接智能整理回退原因（${consumerCls.simpleName}.${m.name}）")
+                return
+            } catch (t: Throwable) {
+                L.hookError("Doubao157Hooks.organizeFallback", t)
+            }
         }
     }
 
     private fun hookTranslateVisibility(cl: ClassLoader) {
-        val cls = Hooker.findClass("com.bytedance.android.input.keyboard.InputViewRoot", cl) ?: return
+        val cls = Hooker.findClassQuiet("com.bytedance.android.input.keyboard.areacontrol.InputViewRoot", cl)
+            ?: Hooker.findClassQuiet("com.bytedance.android.input.keyboard.InputViewRoot", cl)
+            ?: return
         Hooker.method(cls, "setTranslateViewVisibility", arrayOf(Int::class.javaPrimitiveType!!),
             SafeHook("Doubao157.translateVis", after = { p ->
                 if (!A11yState.recording || !VirtualKeys.enabled) return@SafeHook
@@ -102,8 +111,9 @@ internal object Doubao157Hooks {
     }
 
     private fun hookEmoticonsAdapter(cl: ClassLoader) {
-        val cls = Hooker.findClass("com.bytedance.android.input.keyboard.emoji.emoticons.ImeEmoticonsAdapter", cl)
-            ?: Hooker.findClass("com.bytedance.android.input.emoticons.ImeEmoticonsAdapter", cl)
+        val cls = Hooker.findClassQuiet("com.bytedance.android.input.keyboard.gif.list_layout.ImeEmoticonsAdapter", cl)
+            ?: Hooker.findClassQuiet("com.bytedance.android.input.keyboard.emoji.emoticons.ImeEmoticonsAdapter", cl)
+            ?: Hooker.findClassQuiet("com.bytedance.android.input.emoticons.ImeEmoticonsAdapter", cl)
             ?: return
         try {
             val m = cls.declaredMethods.firstOrNull { it.name == "onBindViewHolder" && it.parameterTypes.size == 2 } ?: return

@@ -45,6 +45,7 @@ object Names {
      */
     val toolbarKeys: Map<String, String> = hashMapOf(
         "btn_speech_bar_two" to "语音输入",
+        "btn_speech_bar_medium" to "语音输入",
         "btn_speech_bar_single" to "语音输入",
         "btn_toolbar_emoji" to "表情",
         "btn_toolbar_text_organize" to "智能整理",
@@ -107,6 +108,7 @@ object Names {
         "more_candidate_arrow_up" to "收起更多候选",
         "more_candidate_delete" to "删除",
         "item_voice_big" to "语音输入",
+        "item_voice_medium" to "语音输入",
         "item_voice_small" to "语音输入",
         "item_emoji" to "表情",
         "item_text_organize" to "智能整理",

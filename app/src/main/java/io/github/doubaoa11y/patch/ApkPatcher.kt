@@ -196,7 +196,7 @@ object ApkPatcher {
             pkgInfo.versionCode.toLong()
         }
         val vName = pkgInfo.versionName ?: ""
-        val supported = ConfigSpec.SUPPORTED_VERSIONS.containsKey(vCode)
+        val supported = ConfigSpec.isSupportedDoubao(vCode, vName)
         val baseApk = File(appInfo.sourceDir)
         val splitApks = appInfo.splitSourceDirs?.map { File(it) } ?: emptyList()
 

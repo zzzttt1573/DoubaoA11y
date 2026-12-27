@@ -9,8 +9,8 @@ package io.github.doubaoa11y
  */
 object ConfigSpec {
     /** 模块自己的版本（build.gradle.kts 从这里读） */
-    const val MODULE_VERSION_CODE = 61
-    const val MODULE_VERSION_NAME = "3.3.4"
+    const val MODULE_VERSION_CODE = 62
+    const val MODULE_VERSION_NAME = "3.3.5"
 
     const val TARGET_PACKAGE = "com.bytedance.android.doubaoime"
     /** 已适配的豆包版本：版本号 -> 版本名 */
@@ -21,8 +21,14 @@ object ConfigSpec {
         100507010L to "1.5.7",
         100508018L to "1.5.8",
         100509018L to "1.5.9",
+        100510012L to "1.5.10",
+        100511012L to "1.5.11",
     )
-    val SUPPORTED_NAMES: String get() = SUPPORTED_VERSIONS.values.joinToString("、")
+    val SUPPORTED_NAMES: String get() = SUPPORTED_VERSIONS.values.distinct().joinToString("、")
+
+    fun isSupportedDoubao(versionCode: Long, versionName: String? = null): Boolean =
+        versionCode in SUPPORTED_VERSIONS ||
+            (!versionName.isNullOrBlank() && versionName.trim() in SUPPORTED_VERSIONS.values)
 
     /**
      * 设置页给豆包进程读配置的 ContentProvider authority。
@@ -427,6 +433,9 @@ object ConfigSpec {
     const val ACT_PREV_CANDIDATE = 56
     const val ACT_NEXT_CANDIDATE = 57
     const val ACT_TOGGLE_SINGLE_CANDIDATE = 58
+    // 切换豆包常用语（带序号朗读，紧接着双击可直接上屏）
+    const val ACT_PREV_PHRASE = 59
+    const val ACT_NEXT_PHRASE = 60
 
     /**
      * 动作表：id 到名字。设置页和豆包进程都用这一份。
@@ -463,6 +472,8 @@ object ConfigSpec {
         ACT_PASTE to "粘贴",
         ACT_PREV_CLIPBOARD to "上一个剪贴板（双击上屏）",
         ACT_NEXT_CLIPBOARD to "下一个剪贴板（双击上屏）",
+        ACT_PREV_PHRASE to "上一个常用语（双击上屏）",
+        ACT_NEXT_PHRASE to "下一个常用语（双击上屏）",
         ACT_SEND to "执行发送",
         ACT_SEND_AND_HIDE to "发送并收起键盘",
         ACT_ENTER to "换行",

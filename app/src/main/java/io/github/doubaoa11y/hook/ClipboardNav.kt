@@ -105,6 +105,7 @@ object ClipboardNav {
     fun next(): Boolean = step(1)
 
     private fun step(dir: Int): Boolean {
+        PhraseNav.clearPending()
         val needRefresh = !pendingActive || items.isEmpty() || nativeCountChanged()
         if (needRefresh) {
             if (!syncFromDoubaoNative()) {

@@ -684,14 +684,15 @@ class GestureLayer(ctx: Context) : View(ctx) {
     }
 
     private fun hasDoubleTapAction(): Boolean {
-        if (ClipboardNav.hasPending()) return true
+        if (ClipboardNav.hasPending() || PhraseNav.hasPending()) return true
         return GestureMap.actionOf(ConfigSpec.G_SINGLE_DOUBLE_TAP) != ConfigSpec.ACT_NONE
     }
 
     /** 候选模式单击/双击：无双击绑定时单击零延迟，无单击绑定时静默等待双击不误报 */
     private fun onCandSingleTap(x: Float, y: Float, at: Long) {
         val hasSingle = GestureMap.actionOf(ConfigSpec.G_CAND_TAP) != ConfigSpec.ACT_NONE
-        val hasDouble = GestureMap.actionOf(ConfigSpec.G_CAND_DOUBLE_TAP) != ConfigSpec.ACT_NONE
+        val hasDouble = ClipboardNav.hasPending() || PhraseNav.hasPending() ||
+            GestureMap.actionOf(ConfigSpec.G_CAND_DOUBLE_TAP) != ConfigSpec.ACT_NONE
         if (hasDouble && tapPending && at - lastTapAt <= doubleGapMs &&
             kotlin.math.abs(x - lastTapX) <= slop * 3 && kotlin.math.abs(y - lastTapY) <= slop * 3
         ) {
@@ -771,7 +772,7 @@ class GestureLayer(ctx: Context) : View(ctx) {
      * 必须先确认用户不是双击；其余（朗读、移动、切换选项）抬手就做。
      */
     private fun tapDelayNeeded(): Boolean {
-        if (ClipboardNav.hasPending()) return true
+        if (ClipboardNav.hasPending() || PhraseNav.hasPending()) return true
         // 双击槽位绑着动作：这一下可能是双击的前半，不能马上把单击的事做掉，
         // 否则双击会“单击动作 + 双击动作”各来一遍（用户反馈的误触发）。
         // 槽位留空就等于没有歧义，单击可以零延迟。
@@ -913,6 +914,23 @@ class GestureLayer(ctx: Context) : View(ctx) {
                     ClipboardNav.clearPending()
                 }
             }
+            // 刚执行过“上一个/下一个常用语”：
+            // - 紧接着单指双击 → 直接把刚获取的那条常用语上屏到编辑框；
+            // - 紧接着再次切换常用语 → 保留待上屏状态继续切换；
+            // - 其他任意手势 → 自动退出待上屏状态，走正常手势流程。
+            if (PhraseNav.hasPending()) {
+                val slotAction = GestureMap.actionOf(slot)
+                if (slot == ConfigSpec.G_SINGLE_DOUBLE_TAP || slot == ConfigSpec.G_CAND_DOUBLE_TAP) {
+                    if (Config.b("fsHaptic")) Haptic.tick()
+                    val ok = PhraseNav.commitPending()
+                    if (ok) Sound.play("double") else Sound.play("boundary")
+                    lastAt = SystemClock.uptimeMillis()
+                    return
+                }
+                if (slotAction != ConfigSpec.ACT_PREV_PHRASE && slotAction != ConfigSpec.ACT_NEXT_PHRASE) {
+                    PhraseNav.clearPending()
+                }
+            }
             val action = GestureMap.actionOf(slot)
             if (action == ConfigSpec.ACT_NONE) {
                 if (slot in ConfigSpec.CANDIDATE_SLOTS) return
@@ -937,7 +955,9 @@ class GestureLayer(ctx: Context) : View(ctx) {
                 effectiveAction == ConfigSpec.ACT_CHAR_COUNT ||
                 effectiveAction == ConfigSpec.ACT_HINT ||
                 effectiveAction == ConfigSpec.ACT_PREV_CLIPBOARD ||
-                effectiveAction == ConfigSpec.ACT_NEXT_CLIPBOARD
+                effectiveAction == ConfigSpec.ACT_NEXT_CLIPBOARD ||
+                effectiveAction == ConfigSpec.ACT_PREV_PHRASE ||
+                effectiveAction == ConfigSpec.ACT_NEXT_PHRASE
             if (effectiveAction == ConfigSpec.ACT_COMMIT ||
                 effectiveAction == ConfigSpec.ACT_CLEAR_CANDIDATE ||
                 effectiveAction == ConfigSpec.ACT_TOGGLE_SINGLE_CANDIDATE
@@ -953,7 +973,7 @@ class GestureLayer(ctx: Context) : View(ctx) {
                 L.hookError("GestureLayer.fire", t)
                 false
             }
-            val ownFeedback = EditActions.consumeOwnFeedback()
+            val ownFeedback = EditActions.consumeOwnFeedback() || PhraseNav.consumeOwnFeedback()
             if (!ok) {
                 Sound.play("boundary")
                 Speaker.unmute()

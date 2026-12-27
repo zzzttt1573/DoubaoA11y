@@ -97,8 +97,20 @@ object JniHooks {
             L.hookError("boardTypeChanged.names", t)
             emptySet()
         }
+        // 捕获豆包用户词库 owner 路径供常用语手势直连读取
+        if ("initKeyboard" in declared) {
+            Hooker.byName(c, "initKeyboard", SafeHook("KeyboardJni.initKeyboard", before = { p ->
+                PhraseNav.onInitKeyboard(p.args)
+            }))
+        }
+        if ("upgradeCommonPhraseDict" in declared) {
+            Hooker.byName(c, "upgradeCommonPhraseDict", SafeHook("KeyboardJni.upgradeCommonPhraseDict", before = { p ->
+                PhraseNav.onOwnerUpdated(p.args)
+            }))
+        }
         val lambdaName = listOf("lambda\$onKeyboardBoardTypeChanged\$49", "lambda\$onKeyboardBoardTypeChanged\$51")
             .firstOrNull { it in declared }
+            ?: declared.firstOrNull { it.startsWith("lambda\$onKeyboardBoardTypeChanged\$") }
         val queried = lambdaName != null && Hooker.byName(c, lambdaName, SafeHook("boardTypeChanged.lambda", after = { _ ->
             if (A11yState.recording && Config.b("queryNative")) queryBoardType("键盘切换后")
             if (A11yState.recording) ViewA11yHooks.dumpTreeLater("键盘切换后")

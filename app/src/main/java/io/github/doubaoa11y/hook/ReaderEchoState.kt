@@ -14,6 +14,19 @@ object EchoTextChange {
         if (oldEnd > first && oldEnd < before.length && Character.isLowSurrogate(before[oldEnd]) && Character.isHighSurrogate(before[oldEnd - 1])) { oldEnd++; newEnd++ }
         return Change(before.substring(first, oldEnd), after.substring(first, newEnd))
     }
+
+    /** 空 commitText("", 1) 是否应按删除回声播报（豆包在有选区时按键盘删除键会走 commitText("", 1)）。 */
+    fun shouldEchoEmptyCommit(
+        hadSelection: Boolean,
+        hadComposing: Boolean,
+        engineTyping: Boolean?,
+        removed: String,
+        inserted: String,
+    ): Boolean {
+        if (hadSelection) return true
+        if (hadComposing || engineTyping == true) return false
+        return removed.isNotEmpty() && inserted.isEmpty()
+    }
 }
 
 /** 每次录音是独立事务，只对同一录音的已写入结果去重，不按字符串/时间吞掉正常重复输入。 */
@@ -202,7 +215,26 @@ object GestureSpeechFormat {
     fun copied(text: String, count: Int): String = if (text.isEmpty()) "已复制" else "${text}已复制"
     fun cut(text: String, count: Int): String = if (text.isEmpty()) "已剪切" else "${text}已剪切"
     fun pasted(text: String, count: Int): String = if (text.isEmpty()) "已粘贴" else "${text}已粘贴"
+    fun committed(text: String, count: Int): String = if (text.isEmpty()) "已上屏" else "${text}已上屏"
     fun cleared(): String = "编辑框已清空"
+
+    fun formatRemoved(removed: String, spokenSingle: (String) -> String): String {
+        if (removed.isEmpty()) return ""
+        val n = removed.codePointCount(0, removed.length)
+        if (n == 1 && removed.length == 1) {
+            return when (val ch = removed[0]) {
+                ' ' -> "空格"
+                '\n' -> "换行"
+                else -> spokenSingle(ch.toString())
+            }
+        }
+        if (removed.all { it == ' ' }) return "${n}个空格"
+        if (removed.all { it == '\n' || it == '\r' }) {
+            val lines = removed.replace("\r\n", "\n").count { it == '\n' }.coerceAtLeast(1)
+            return "${lines}个换行"
+        }
+        return removed.replace("\r\n", "\n").replace("\n", "换行")
+    }
 }
 
 /**
@@ -396,4 +428,46 @@ object TwoFingerTapPolicy {
 
     fun shouldDeferSlideForDrag(dragEnabled: Boolean, dragAction: Int): Boolean =
         dragEnabled && dragAction != 0
+}
+
+/** 常用语手势导航与 owner 参数提取纯逻辑策略（供单元测试与 PhraseNav 共用）。 */
+object PhraseNavPolicy {
+    const val BOUNDARY_NONE = 0
+    const val BOUNDARY_FIRST = -1
+    const val BOUNDARY_LAST = 1
+
+    data class StepOutcome(val index: Int, val hitBoundary: Boolean, val boundaryKind: Int)
+
+    fun extractOwnerArg(args: Array<Any?>): String? {
+        val candidate = (args.getOrNull(3) as? String)?.takeIf { it.contains(".dict/user") }
+            ?: args.firstOrNull { it is String && it.contains(".dict/user") } as? String
+            ?: return null
+        return candidate.trimEnd('/').takeIf { it.isNotEmpty() }
+    }
+
+    fun computeStep(size: Int, active: Boolean, currentCursor: Int, dir: Int): StepOutcome? {
+        if (size <= 0) return null
+        if (!active || currentCursor !in 0 until size) {
+            return StepOutcome(0, hitBoundary = false, boundaryKind = BOUNDARY_NONE)
+        }
+        val nextIdx = currentCursor + dir
+        return when {
+            nextIdx < 0 -> StepOutcome(0, hitBoundary = true, boundaryKind = BOUNDARY_FIRST)
+            nextIdx >= size -> StepOutcome(size - 1, hitBoundary = true, boundaryKind = BOUNDARY_LAST)
+            else -> StepOutcome(nextIdx, hitBoundary = false, boundaryKind = BOUNDARY_NONE)
+        }
+    }
+
+    /** 朗读格式：“1. 内容”（全文不截断） */
+    fun formatItem(zeroBasedIndex: Int, text: String): String {
+        val normalized = text.replace("\r\n", "\n").trim()
+        val body = if (normalized.isEmpty()) "空白" else normalized.replace('\n', '，')
+        return "${zeroBasedIndex + 1}. $body"
+    }
+
+    fun formatCommitLabel(raw: String): String {
+        val normalized = raw.replace("\r\n", "\n").trim()
+        if (normalized.isEmpty()) return "空白"
+        return normalized.replace('\n', '，')
+    }
 }

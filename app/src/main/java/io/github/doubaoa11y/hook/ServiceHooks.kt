@@ -43,6 +43,7 @@ object ServiceHooks {
                 EditOptions.onSelection(ei?.initialSelStart ?: -1, ei?.initialSelEnd ?: -1)
                 EditActions.onWindowHidden()
                 ClipboardNav.onKeyboardShown()
+                PhraseNav.onKeyboardShown()
                 val identity = "${ei?.packageName}/${ei?.fieldId}/${ei?.inputType}"
                 val ic = ViewA11yHooks.service?.currentInputConnection
                 if (editorConnection !== ic || editorIdentity != identity || p.args[1] != true) {
@@ -93,6 +94,7 @@ object ServiceHooks {
             }
             KeyboardState.onShown()
             ClipboardNav.onKeyboardShown()
+            PhraseNav.onKeyboardShown()
             FullscreenMode.onWindowShown()
             ReaderControl.sync()
             ModuleEntries.toolbar()
@@ -180,6 +182,7 @@ object ServiceHooks {
         guarded("EditOptions.reset") { EditOptions.reset() }
         guarded("EditActions.onWindowHidden") { EditActions.onWindowHidden() }
         guarded("ClipboardNav.onKeyboardHidden") { ClipboardNav.onKeyboardHidden() }
+        guarded("PhraseNav.onKeyboardHidden") { PhraseNav.onKeyboardHidden() }
         if (android.os.SystemClock.uptimeMillis() >= skipStopSpeechOnNextHideUntil) {
             guarded("Speaker.stop") { Speaker.stop() }
         } else {
@@ -276,6 +279,7 @@ object ServiceHooks {
         guarded("Sound.init") { Sound.init(ctx) }
         guarded("A11yState.init") { A11yState.init(ctx) }
         guarded("ClipboardNav.init") { ClipboardNav.init(ctx) }
+        guarded("PhraseNav.init") { PhraseNav.init(ctx) }
         guarded("TatansBridge.init") { TatansBridge.init(ctx) }
         guarded("ServiceHooks.screenReceiver") { registerScreenReceiver(ctx) }
         guarded("JniHooks.traceAll") { if (Config.b("traceAllJni")) JniHooks.installTraceAll() }
@@ -313,7 +317,7 @@ object ServiceHooks {
     private fun versionInfo(ctx: Context): String = try {
         val pi = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
         val code = if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
-        val warn = if (code !in ConfigSpec.SUPPORTED_VERSIONS) "（注意：模块适配 ${ConfigSpec.SUPPORTED_NAMES}，版本不同可能有部分功能失效）" else ""
+        val warn = if (!ConfigSpec.isSupportedDoubao(code, pi.versionName)) "（注意：模块适配 ${ConfigSpec.SUPPORTED_NAMES}，版本不同可能有部分功能失效）" else ""
         "豆包输入法 ${pi.versionName}（$code）$warn"
     } catch (t: Throwable) {
         "豆包版本未知"
@@ -534,7 +538,7 @@ object ServiceHooks {
         val ver = try {
             val pi = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
             val code = if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
-            if (code in ConfigSpec.SUPPORTED_VERSIONS) ""
+            if (ConfigSpec.isSupportedDoubao(code, pi.versionName)) ""
             else "当前豆包输入法版本 ${pi.versionName}，无障碍未测试该版本，可能有兼容问题。"
         } catch (t: Throwable) {
             ""

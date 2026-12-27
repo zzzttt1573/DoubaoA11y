@@ -3,6 +3,7 @@ import io.github.doubaoa11y.hook.CandidatePages;
 import io.github.doubaoa11y.hook.EchoTextChange;
 import io.github.doubaoa11y.hook.GestureSpeechFormat;
 import io.github.doubaoa11y.hook.InputPrivacy;
+import io.github.doubaoa11y.hook.PhraseNavPolicy;
 import io.github.doubaoa11y.hook.RapidMoveDetector;
 import io.github.doubaoa11y.hook.SelectionDelta;
 import io.github.doubaoa11y.hook.SelectionOverrideTiming;
@@ -156,7 +157,43 @@ public final class ReaderEchoCheck {
         check("你好已复制".equals(GestureSpeechFormat.INSTANCE.copied("你好", 2)));
         check("你好已剪切".equals(GestureSpeechFormat.INSTANCE.cut("你好", 2)));
         check("你好已粘贴".equals(GestureSpeechFormat.INSTANCE.pasted("你好", 2)));
+        check("你好已上屏".equals(GestureSpeechFormat.INSTANCE.committed("你好", 2)));
+        check("已上屏".equals(GestureSpeechFormat.INSTANCE.committed("", 0)));
         check("编辑框已清空".equals(GestureSpeechFormat.INSTANCE.cleared()));
+        check("空格".equals(GestureSpeechFormat.INSTANCE.formatRemoved(" ", ch -> ch)));
+        check("换行".equals(GestureSpeechFormat.INSTANCE.formatRemoved("\n", ch -> ch)));
+        check("3个空格".equals(GestureSpeechFormat.INSTANCE.formatRemoved("   ", ch -> ch)));
+        check("2个换行".equals(GestureSpeechFormat.INSTANCE.formatRemoved("\r\n\n", ch -> ch)));
+        check("逗号".equals(GestureSpeechFormat.INSTANCE.formatRemoved(",", ch -> ",".equals(ch) ? "逗号" : ch)));
+        check("第一行换行第二行".equals(GestureSpeechFormat.INSTANCE.formatRemoved("第一行\r\n第二行", ch -> ch)));
+
+        // EchoTextChange.shouldEchoEmptyCommit：豆包按删除键删选区走 commitText("", 1)
+        check(EchoTextChange.INSTANCE.shouldEchoEmptyCommit(true, false, false, "选中文本", ""));
+        check(EchoTextChange.INSTANCE.shouldEchoEmptyCommit(true, true, true, "选中文本", ""));
+        check(EchoTextChange.INSTANCE.shouldEchoEmptyCommit(false, false, false, "选中文本", ""));
+        check(!EchoTextChange.INSTANCE.shouldEchoEmptyCommit(false, true, false, "ni", "")); // 清除组字不误报删除
+        check(!EchoTextChange.INSTANCE.shouldEchoEmptyCommit(false, false, true, "ni", "")); // 引擎组字态不误报删除
+        check(!EchoTextChange.INSTANCE.shouldEchoEmptyCommit(false, false, false, "", ""));
+        check(!EchoTextChange.INSTANCE.shouldEchoEmptyCommit(false, false, false, "旧", "新"));
+
+        // PhraseNavPolicy：常用语 owner 提取、边界步进与播报格式
+        check("/data/user/0/pkg/files/.dict/user/uid1".equals(
+                PhraseNavPolicy.INSTANCE.extractOwnerArg(new Object[]{"a", "b", "c", "/data/user/0/pkg/files/.dict/user/uid1/"})));
+        check("/data/user/0/pkg/files/.dict/user".equals(
+                PhraseNavPolicy.INSTANCE.extractOwnerArg(new Object[]{"x", "/data/user/0/pkg/files/.dict/user/"})));
+        check(PhraseNavPolicy.INSTANCE.extractOwnerArg(new Object[]{"a", "b", "c"}) == null);
+        check(PhraseNavPolicy.INSTANCE.computeStep(0, false, -1, 1) == null);
+        PhraseNavPolicy.StepOutcome ps0 = PhraseNavPolicy.INSTANCE.computeStep(3, false, -1, 1);
+        check(ps0 != null && ps0.getIndex() == 0 && !ps0.getHitBoundary() && ps0.getBoundaryKind() == PhraseNavPolicy.BOUNDARY_NONE);
+        PhraseNavPolicy.StepOutcome ps1 = PhraseNavPolicy.INSTANCE.computeStep(3, true, 0, -1);
+        check(ps1 != null && ps1.getIndex() == 0 && ps1.getHitBoundary() && ps1.getBoundaryKind() == PhraseNavPolicy.BOUNDARY_FIRST);
+        PhraseNavPolicy.StepOutcome ps2 = PhraseNavPolicy.INSTANCE.computeStep(3, true, 0, 1);
+        check(ps2 != null && ps2.getIndex() == 1 && !ps2.getHitBoundary());
+        PhraseNavPolicy.StepOutcome ps3 = PhraseNavPolicy.INSTANCE.computeStep(3, true, 2, 1);
+        check(ps3 != null && ps3.getIndex() == 2 && ps3.getHitBoundary() && ps3.getBoundaryKind() == PhraseNavPolicy.BOUNDARY_LAST);
+        check("1. 你好，世界".equals(PhraseNavPolicy.INSTANCE.formatItem(0, "  你好\r\n世界  ")));
+        check("2. 空白".equals(PhraseNavPolicy.INSTANCE.formatItem(1, "   ")));
+        check("你好，世界".equals(PhraseNavPolicy.INSTANCE.formatCommitLabel("你好\n世界")));
 
         // RapidMoveDetector：正常逐字滑动不抢麦，极速连滑（<=150ms）才补念最后一格
         RapidMoveDetector rapid = new RapidMoveDetector(150L);

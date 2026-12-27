@@ -22,7 +22,9 @@ class Batch1Check {
                 ConfigSpec.ACT_SMART_ORGANIZE,
                 ConfigSpec.ACT_UNDO,
                 ConfigSpec.ACT_CHAR_COUNT,
-                ConfigSpec.ACT_COPY
+                ConfigSpec.ACT_COPY,
+                ConfigSpec.ACT_PREV_PHRASE,
+                ConfigSpec.ACT_NEXT_PHRASE
         );
         EditorMenuState empty = new EditorMenuState(true, false, false);
         List<Integer> avail = empty.available(configured);
@@ -31,6 +33,10 @@ class Batch1Check {
         check(avail.contains(ConfigSpec.ACT_SMART_ORGANIZE), "ACT_SMART_ORGANIZE should stay visible");
         check(avail.contains(ConfigSpec.ACT_UNDO), "ACT_UNDO should stay visible");
         check(avail.contains(ConfigSpec.ACT_CHAR_COUNT), "ACT_CHAR_COUNT should stay visible");
+        check(avail.contains(ConfigSpec.ACT_PREV_PHRASE), "ACT_PREV_PHRASE should stay visible when editor is empty");
+        check(avail.contains(ConfigSpec.ACT_NEXT_PHRASE), "ACT_NEXT_PHRASE should stay visible when editor is empty");
+        check("上一个常用语（双击上屏）".equals(ConfigSpec.INSTANCE.actionName(ConfigSpec.ACT_PREV_PHRASE)), "ACT_PREV_PHRASE actionName");
+        check("下一个常用语（双击上屏）".equals(ConfigSpec.INSTANCE.actionName(ConfigSpec.ACT_NEXT_PHRASE)), "ACT_NEXT_PHRASE actionName");
         check(!avail.contains(ConfigSpec.ACT_READ_ALL), "ACT_READ_ALL should be hidden when empty");
         check(!avail.contains(ConfigSpec.ACT_COPY), "ACT_COPY should be hidden when not selected");
         check(Integer.valueOf(ConfigSpec.ACT_PASTE).equals(empty.current(avail, null)), "Default empty focus should be ACT_PASTE");
@@ -44,6 +50,13 @@ class Batch1Check {
         check("超级联想".equals(Names.INSTANCE.getViewIds().get("item_super_asso")), "item_super_asso viewId");
         check("超级联想".equals(Names.INSTANCE.getViewIds().get("candidate_super_asso_button")), "candidate_super_asso_button viewId");
         check("说完即发".equals(Names.INSTANCE.getViewIds().get("item_voice_send")), "item_voice_send viewId");
+        check("语音输入".equals(Names.INSTANCE.getToolbarKeys().get("btn_speech_bar_medium")), "voice_medium toolbar key");
+        check("语音输入".equals(Names.INSTANCE.getViewIds().get("item_voice_medium")), "item_voice_medium viewId");
+        check("1.5.10".equals(ConfigSpec.INSTANCE.getSUPPORTED_VERSIONS().get(100510012L)), "1.5.10 supported version");
+        check("1.5.11".equals(ConfigSpec.INSTANCE.getSUPPORTED_VERSIONS().get(100511012L)), "1.5.11 supported version");
+        check(ConfigSpec.INSTANCE.isSupportedDoubao(100510012L, "1.5.10"), "1.5.10 exact code");
+        check(ConfigSpec.INSTANCE.isSupportedDoubao(100510018L, "1.5.10"), "1.5.10 alt build by name");
+        check(!ConfigSpec.INSTANCE.isSupportedDoubao(100512010L, "1.5.12"), "unadapted 1.5.12 must not match");
 
         // 3. TextBoundaries consistency
         String ext = "甲\uD840\uDC00乙";

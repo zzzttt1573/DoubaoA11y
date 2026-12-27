@@ -11,7 +11,8 @@ internal data class EditorMenuState(
         when (it) {
             ConfigSpec.ACT_READ_SELECTION, ConfigSpec.ACT_COPY, ConfigSpec.ACT_CUT, ConfigSpec.ACT_DESELECT -> selected != false
             ConfigSpec.ACT_SEND, ConfigSpec.ACT_SEND_AND_HIDE -> empty != true || canSend
-            ConfigSpec.ACT_VOICE, ConfigSpec.ACT_PASTE, ConfigSpec.ACT_PREV_CLIPBOARD, ConfigSpec.ACT_NEXT_CLIPBOARD, ConfigSpec.ACT_HIDE,
+            ConfigSpec.ACT_VOICE, ConfigSpec.ACT_PASTE, ConfigSpec.ACT_PREV_CLIPBOARD, ConfigSpec.ACT_NEXT_CLIPBOARD,
+            ConfigSpec.ACT_PREV_PHRASE, ConfigSpec.ACT_NEXT_PHRASE, ConfigSpec.ACT_HIDE,
             ConfigSpec.ACT_TOGGLE_FULLSCREEN, ConfigSpec.ACT_SWITCH_SCREEN, ConfigSpec.ACT_SMART_ORGANIZE, ConfigSpec.ACT_UNDO, ConfigSpec.ACT_CHAR_COUNT -> true
             else -> empty != true
         }
