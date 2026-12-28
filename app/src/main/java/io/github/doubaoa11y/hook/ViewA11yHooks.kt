@@ -180,7 +180,7 @@ object ViewA11yHooks {
     private const val NO_ENTRY = ""
     private val idNameCache = java.util.WeakHashMap<android.content.res.Resources, android.util.SparseArray<String>>()
 
-    private fun idName(v: View): String? {
+    internal fun idName(v: View): String? {
         val id = v.id
         if (id == View.NO_ID || id ushr 24 == 0) return null
         val res = try { v.resources } catch (_: Throwable) { return null } ?: return null
@@ -219,6 +219,9 @@ object ViewA11yHooks {
                     else -> "上半屏 关闭"
                 }
             }
+            if (cd == ToolbarInject.KEY_VOICE_SEND && !CustomToolbar.editing()) {
+                return ToolbarInject.voiceSendLabel()
+            }
             Names.toolbarKeys[cd]?.let { return it }
             if (cd.startsWith("temporary_toolbar_button")) return "恢复原文"
             if (cd.startsWith("btn_") || cd.startsWith("item_")) return Names.guessFromId(cd) ?: cd
@@ -230,6 +233,7 @@ object ViewA11yHooks {
         if (entry != null) {
             // 候选栏末尾的按钮：同一个按钮，图标是箭头时展开更多候选，是叉时清空联想
             if (entry == "candidate_ending" || entry == "symbol_ending") return endingName(v)
+            if (entry == "item_voice_send" && !CustomToolbar.editing()) return ToolbarInject.voiceSendLabel()
             Names.viewIds[entry]?.let { return it }
         }
         // 父控件把子控件的文字合在一起读的不用管；只处理能点、能获得焦点的

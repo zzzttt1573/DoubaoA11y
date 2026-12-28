@@ -31,6 +31,7 @@ object KeyboardViewHooks {
     private var fDirty: Field? = null
     private var fWindowName: Field? = null
     private var fNativeId: Field? = null
+    private var asrViewRef: java.lang.ref.WeakReference<View>? = null
 
     /** KeyboardView 实例 → 绘制项表。只在主线程读写。 */
     private val tables = WeakHashMap<Any, DrawTable>()
@@ -74,6 +75,7 @@ object KeyboardViewHooks {
         }))
         Hooker.method(c, "setAsrLongPressView", arrayOf(Hooker.findClassQuiet("com.bytedance.android.input.speech.view.AsrLongPressView", cl) ?: Any::class.java),
             SafeHook("setAsrLongPressView", after = { p ->
+                (p.args.getOrNull(0) as? View)?.let { asrViewRef = java.lang.ref.WeakReference(it) }
                 L.i("setAsrLongPressView 窗口=${windowName(p.thisObject)} view=${p.args[0]}")
             }))
 
@@ -490,6 +492,24 @@ object KeyboardViewHooks {
     }
 
     fun tableOf(v: Any): DrawTable? = synchronized(tables) { tables[v] }
+
+    /** 获取当前豆包语音长按浮层（供手写等 Java 空格按钮读取语音区状态与判断是否已启动录音） */
+    fun asrLongPressView(): View? {
+        asrViewRef?.get()?.takeIf { it.isAttachedToWindow }?.let { return it }
+        val list = synchronized(tables) { tables.keys.toList() }
+        for (kb in list) {
+            val asr = try {
+                XposedHelpers.getObjectField(kb, "mAsrLongPressView") as? View
+            } catch (_: Throwable) {
+                null
+            }
+            if (asr != null && asr.isAttachedToWindow) {
+                asrViewRef = java.lang.ref.WeakReference(asr)
+                return asr
+            }
+        }
+        return asrViewRef?.get()
+    }
 
     fun isEmpty(): Boolean = synchronized(tables) { tables.values.all { it.items.isEmpty() } }
 

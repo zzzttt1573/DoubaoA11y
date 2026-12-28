@@ -125,7 +125,8 @@ object Candidates {
             return CommitResult.FAILED
         }
         if (selectionLost || !hasVisibleCandidates() || appliedSnapshot != incomingSnapshots.get()) return failed()
-        val explicit = singleMode || touched || sel > 0 || isAssociative
+        val handwriting = origin.fromHandwriting() || KeyboardState.boardName == "手写键盘"
+        val explicit = singleMode || touched || sel > 0 || isAssociative || handwriting
         if (!gesture && !touched && !needsExplicitCommit) return CommitResult.NATIVE_SPACE
         val i = sel.coerceAtLeast(0)
         val word = current.getOrNull(i) ?: return failed()
@@ -179,13 +180,15 @@ object Candidates {
             singleMode -> VirtualKeys.clickBoundCandidate(word, hostPositions[i], ::valid, ::dispatch, exactPosition = true) {
                 if (request === req) { request = null; failed() }
             }
-            current.count { it == word } != 1 || rawPositions[word] == -1 -> { request = null; return failed() }
-            else -> VirtualKeys.clickBoundCandidate(word, hostPositions.getOrElse(i) { rawPositions[word] ?: i }, ::valid, ::dispatch) {
-                if (request === req && req.phase == Phase.UNDISPATCHED) {
-                    request = null
-                    if (editorSessionSeq == req.editorSessionSeq && ic === connection && VirtualKeys.enabled) failed()
+            current.count { it == word } == 1 && rawPositions[word] != -1 ->
+                VirtualKeys.clickBoundCandidate(word, hostPositions.getOrElse(i) { rawPositions[word] ?: i }, ::valid, ::dispatch) {
+                    if (request === req && req.phase == Phase.UNDISPATCHED) {
+                        request = null
+                        if (editorSessionSeq == req.editorSessionSeq && ic === connection && VirtualKeys.enabled) failed()
+                    }
                 }
-            }
+            handwriting && i == 0 -> dispatch { VirtualKeys.pressCandidateSpace() }
+            else -> { request = null; return failed() }
         }
         return when {
             req.phase == Phase.COMPLETED -> CommitResult.COMPLETED
@@ -210,9 +213,13 @@ object Candidates {
         exitSingleMode()
         inputSeq++
         request = null
+        selectionLost = false
+        navigated = false
         expectedCursor = -1
         lastTypingAt = android.os.SystemClock.uptimeMillis()
         suppressSpeakUntil = 0L
+        main.removeCallbacksAndMessages(token)
+        VirtualKeys.noteInputActivity()
         Voice.onManualInput()
         origin.input(CandidateOriginState.Input.HANDWRITING)
     }
@@ -552,8 +559,12 @@ object Candidates {
             if (text.isBlank()) { if (!origin.awaitingAssociation() && !isAssociative) clearSession("拼音删空") }
             else if (!Voice.isRecording() && !origin.isMoved()) {
                 // 英文键盘若近期未发生真实按键输入（光标落入已有单词触发的重新组字/联想），不误开启候选态
-                val recentlyTyped = android.os.SystemClock.uptimeMillis() - lastTypingAt < 1500L
-                if (!isEnglishBoard() || recentlyTyped) {
+                val now = android.os.SystemClock.uptimeMillis()
+                val recentlyTyped = now - lastTypingAt < 1500L
+                if (origin.fromHandwriting() || !isEnglishBoard() || recentlyTyped) {
+                    if (origin.fromHandwriting() || (!isEnglishBoard() && now - lastTypingAt < 2500L)) {
+                        lastTypingAt = now
+                    }
                     origin.input(CandidateOriginState.Input.COMPOSING)
                 }
             }

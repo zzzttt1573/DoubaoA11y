@@ -67,6 +67,12 @@ object JniHooks {
             Hooker.byName(c, "StartAsrOnSpaceLPress", spaceAsrGuard)
         }
 
+        // 手写落笔完成发起识别：无论是否经过直接触摸通道，均在此标记手写会话与输入活跃时间，
+        // 避免长耗时落笔导致随后 setComposingText/onUpdateSelection 被误判为外部光标移动，或被 movedOnSinceTap 吞读首候选。
+        Hooker.byName(c, "recognizeHandwriting", SafeHook("candidate.handwriting", before = {
+            if (A11yState.recording) Candidates.markHandwriting()
+        }))
+
         // 候选栏更新：朗读第一个候选
         Hooker.byName(c, "notifyCandidateBarSnapshot", SafeHook("candidate.speak", after = { p ->
             Candidates.onSnapshot(p.args)

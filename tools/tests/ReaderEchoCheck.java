@@ -8,8 +8,10 @@ import io.github.doubaoa11y.hook.RapidMoveDetector;
 import io.github.doubaoa11y.hook.SelectionDelta;
 import io.github.doubaoa11y.hook.SelectionOverrideTiming;
 import io.github.doubaoa11y.hook.SelectionSpeechGate;
+import io.github.doubaoa11y.hook.ToolbarTooltipPolicy;
 import io.github.doubaoa11y.hook.TwoFingerTapPolicy;
 import io.github.doubaoa11y.hook.VoiceEchoGate;
+import io.github.doubaoa11y.hook.VoiceSendPolicy;
 
 /** 只测试内存中的真实策略类，不连接设备、不读写用户配置或输入。 */
 public final class ReaderEchoCheck {
@@ -90,6 +92,16 @@ public final class ReaderEchoCheck {
         s.input(CandidateOriginState.Input.HANDWRITING);
         check(!s.snapshot(false, false, null));
         check(s.snapshot(false, true, null)); // 先空后出识别结果仍属于同一笔
+        // 手写识别后宿主写 setComposingText 时，必须保留 HANDWRITING 来源标记
+        s.input(CandidateOriginState.Input.COMPOSING);
+        check(s.fromHandwriting());
+        check(s.snapshot(false, true, false) && s.isComposing());
+        s.committed();
+        check(s.awaitingAssociation());
+        check(s.snapshot(false, true, false) && s.isAssociative());
+        s.input(CandidateOriginState.Input.HANDWRITING);
+        check(s.fromHandwriting());
+        check(s.snapshot(false, true, false) && s.isComposing());
         s.clear();
         check(!s.snapshot(false, true, null));
 
@@ -272,6 +284,17 @@ public final class ReaderEchoCheck {
         check(!TwoFingerTapPolicy.INSTANCE.shouldDeferSlideForDrag(false, 0));
         check(TwoFingerTapPolicy.INSTANCE.isDoubleTap(true, 1000L, 1340L, 240f, -240f, 240f, 340L));
         check(!TwoFingerTapPolicy.INSTANCE.isDoubleTap(true, 1000L, 999L, 0f, 0f, 240f, 340L));
+
+        // ToolbarTooltipPolicy & VoiceSendPolicy：「说完即发」开关文案与提示条分类
+        check("说完即发，已开启".equals(VoiceSendPolicy.INSTANCE.buttonLabel(Boolean.TRUE)));
+        check("说完即发，已关闭".equals(VoiceSendPolicy.INSTANCE.buttonLabel(Boolean.FALSE)));
+        check("说完即发".equals(VoiceSendPolicy.INSTANCE.buttonLabel(null)));
+        check(!ToolbarTooltipPolicy.INSTANCE.isVoiceTooltipSource("VOICE_SEND_MODE"));
+        check(!ToolbarTooltipPolicy.INSTANCE.isVoiceTooltipSource("voice_send_mode"));
+        check(!ToolbarTooltipPolicy.INSTANCE.isVoiceTooltipSource(""));
+        check(ToolbarTooltipPolicy.INSTANCE.isVoiceTooltipSource("ASR_HEADSET_MIC_GUIDE"));
+        check(ToolbarTooltipPolicy.INSTANCE.isVoiceTooltipSource("VOICE_INPUT_TIP"));
+        check(ToolbarTooltipPolicy.INSTANCE.isVoiceTooltipSource("SPEECH_GUIDE"));
 
         System.out.println("PASS " + count + " reader echo/candidate policy checks; no device or user data accessed");
     }

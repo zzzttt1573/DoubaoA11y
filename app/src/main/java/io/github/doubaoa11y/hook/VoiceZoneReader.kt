@@ -84,11 +84,7 @@ internal object VoiceZoneReader {
     }
 
     fun read(kb: View): Reading? {
-        val asr = try {
-            XposedHelpers.getObjectField(kb, "mAsrLongPressView") as? View
-        } catch (_: Throwable) {
-            null
-        } ?: return null
+        val asr = VirtualKeys.resolveAsrLongPressView(kb) ?: return null
         if (asr.visibility != View.VISIBLE) return null
         val pkg = asr.context.packageName
         ensureIds(asr, pkg)

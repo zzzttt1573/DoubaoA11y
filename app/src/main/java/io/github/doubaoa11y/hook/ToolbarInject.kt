@@ -39,16 +39,31 @@ object ToolbarInject {
     const val KEY_DELETE_RIGHT = "btn_a11y_delete_right"
     const val KEY_READ_EDITOR = "btn_a11y_read_editor"
     const val KEY_PASTE = "btn_a11y_paste"
+    const val KEY_VOICE_SEND = "btn_toolbar_voice_send"
 
     private const val MODULE_PAGE_VIEW_TYPE = 0x5A110001
     private const val CLS_ADAPTER = "com.bytedance.android.input.keyboard.CustomToolbar.ToolbarPagerAdapter"
     private const val CLS_OPTION_ITEM = "com.bytedance.android.input.OptionItemView"
     private const val CLS_IDLE_VIEW = "com.bytedance.common_biz.tool_bar.view.views.CandidateIdleView"
+    private const val CLS_IME_KV = "com.bytedance.android.input.basic.data_storage.api.ImeKv"
+    private const val CLS_IME_KV_BRIDGE = "com.bytedance.android.input.basic.data_storage.api.ImeKv\$b"
+    private const val CLS_KV_STRATEGY = "com.bytedance.android.input.basic.data_storage.api.KvRepoStrategy"
+    private const val VOICE_SEND_KV_KEY = "voice_send_enabled"
     private const val TAG_OPT_PREFIX = "doubaoa11y_mod_opt_"
     private const val READ_EDITOR_DOUBLE_CLICK_MS = 750L
 
     private val main = Handler(Looper.getMainLooper())
     private var lastReadEditorClickAt = 0L
+    private val voiceSendSpeakToken = Any()
+    private val voiceSendReadFailed = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile
+    private var voiceSendKvObj: Any? = null
+    @Volatile
+    private var voiceSendStrategy: Any? = null
+    @Volatile
+    private var voiceSendReadMethod: java.lang.reflect.Method? = null
+    @Volatile
+    private var lastVoiceSendAnnouncedAt = 0L
 
     data class CustomTool(
         val key: String,
@@ -170,9 +185,124 @@ object ToolbarInject {
     fun install(cl: ClassLoader) {
         installJniHooks(cl)
         installIdleViewHooks(cl)
+        installVoiceSendHooks(cl)
         installTooltipHooks(cl)
         installPagerAdapterHooks(cl)
     }
+
+    /**
+     * 读取并监听豆包「说完即发」真实开关（ImeKv key = voice_send_enabled）：
+     * - 避免依据按钮图标资源名反推状态（1.5.11 中 selected 资源名与开关语义相反）；
+     * - 豆包内置的 VOICE_SEND_MODE 提示条最多只弹 3 次，监听 KV 写入可在任意点击次数、任意输入模式下持久播报状态。
+     */
+    private fun installVoiceSendHooks(cl: ClassLoader) {
+        try {
+            val kvIface = Hooker.findClassQuiet(CLS_IME_KV, cl) ?: run {
+                L.w("ToolbarInject：找不到 ImeKv，跳过说完即发状态监听")
+                return
+            }
+            val strategyCls = Hooker.findClassQuiet(CLS_KV_STRATEGY, cl) ?: run {
+                L.w("ToolbarInject：找不到 KvRepoStrategy，跳过说完即发状态监听")
+                return
+            }
+            val onlyMain = strategyCls.enumConstants?.firstOrNull { (it as? Enum<*>)?.name == "ONLY_MAIN_PROCESS" } ?: run {
+                L.w("ToolbarInject：找不到 KvRepoStrategy.ONLY_MAIN_PROCESS")
+                return
+            }
+            var singleton: Any? = kvIface.declaredFields.firstOrNull { f ->
+                Modifier.isStatic(f.modifiers) && kvIface.isAssignableFrom(f.type)
+            }?.let { f ->
+                f.isAccessible = true
+                f.get(null)
+            }
+            if (singleton == null) {
+                val bridgeCls = Hooker.findClassQuiet(CLS_IME_KV_BRIDGE, cl)
+                singleton = bridgeCls?.declaredFields?.firstOrNull { f ->
+                    Modifier.isStatic(f.modifiers) && kvIface.isAssignableFrom(f.type)
+                }?.let { f ->
+                    f.isAccessible = true
+                    f.get(null)
+                }
+            }
+            if (singleton == null) {
+                L.w("ToolbarInject：未定位到 ImeKv 单例，跳过说完即发状态监听")
+                return
+            }
+            val implCls = singleton.javaClass
+            val readCandidates = implCls.declaredMethods.filter { m ->
+                !Modifier.isStatic(m.modifiers) &&
+                    m.returnType == Any::class.java &&
+                    m.parameterTypes.size == 3 &&
+                    m.parameterTypes[0] == strategyCls &&
+                    m.parameterTypes[1] == String::class.java &&
+                    m.parameterTypes[2] == Any::class.java
+            }
+            val writeCandidates = implCls.declaredMethods.filter { m ->
+                !Modifier.isStatic(m.modifiers) &&
+                    m.returnType == Void.TYPE &&
+                    m.parameterTypes.size == 3 &&
+                    m.parameterTypes[0] == strategyCls &&
+                    m.parameterTypes[1] == String::class.java &&
+                    m.parameterTypes[2] == Any::class.java
+            }
+            if (readCandidates.size == 1) {
+                voiceSendReadMethod = readCandidates[0].apply { isAccessible = true }
+                voiceSendKvObj = singleton
+                voiceSendStrategy = onlyMain
+                L.i("ToolbarInject：找到 ImeKv 读取方法 ${implCls.simpleName}.${readCandidates[0].name}")
+            } else {
+                L.w("ToolbarInject：未唯一定位 ImeKv 读取方法，候选 ${readCandidates.size} 个")
+            }
+            if (writeCandidates.size == 1) {
+                val writeMethod = writeCandidates[0]
+                L.i("ToolbarInject：找到 ImeKv 写入方法 ${implCls.simpleName}.${writeMethod.name}")
+                Hooker.hookMember(writeMethod, SafeHook("ToolbarInject.voiceSendKv",
+                    before = { p ->
+                        if (p.args.getOrNull(1) == VOICE_SEND_KV_KEY && p.args.getOrNull(2) is Boolean) {
+                            p.setObjectExtra("vs.prev", isVoiceSendEnabled())
+                        }
+                    },
+                    after = { p ->
+                        if (p.args.getOrNull(1) != VOICE_SEND_KV_KEY) return@SafeHook
+                        val next = p.args.getOrNull(2) as? Boolean ?: return@SafeHook
+                        val prev = p.getObjectExtra("vs.prev") as? Boolean
+                        if (prev != null && prev == next) return@SafeHook
+                        if (!A11yState.recording || !ServiceHooks.windowShown || Voice.isRecording()) return@SafeHook
+                        val now = android.os.SystemClock.uptimeMillis()
+                        lastVoiceSendAnnouncedAt = now
+                        val label = VoiceSendPolicy.buttonLabel(next)
+                        L.i("说完即发状态切换：$label")
+                        main.removeCallbacksAndMessages(voiceSendSpeakToken)
+                        main.postAtTime({
+                            if (A11yState.recording && ServiceHooks.windowShown && !Voice.isRecording()) {
+                                Speaker.speak(label)
+                            }
+                        }, voiceSendSpeakToken, now + 60L)
+                    }))
+            } else {
+                L.w("ToolbarInject：未唯一定位 ImeKv 写入方法，候选 ${writeCandidates.size} 个")
+            }
+        } catch (t: Throwable) {
+            L.hookError("ToolbarInject.installVoiceSendHooks", t)
+        }
+    }
+
+    /** 读取豆包「说完即发」当前开关状态；不可用时返回 null 并降级不带开关后缀。 */
+    fun isVoiceSendEnabled(): Boolean? {
+        val m = voiceSendReadMethod ?: return null
+        val obj = voiceSendKvObj ?: return null
+        val strategy = voiceSendStrategy ?: return null
+        return try {
+            m.invoke(obj, strategy, VOICE_SEND_KV_KEY, java.lang.Boolean.FALSE) as? Boolean
+        } catch (t: Throwable) {
+            if (voiceSendReadFailed.compareAndSet(false, true)) {
+                L.hookError("ToolbarInject.isVoiceSendEnabled", t)
+            }
+            null
+        }
+    }
+
+    fun voiceSendLabel(): String = VoiceSendPolicy.buttonLabel(isVoiceSendEnabled())
 
     // ==================== 1. KeyboardJni 原生配置与编辑事务 ====================
 
@@ -587,7 +717,12 @@ object ToolbarInject {
             if (resName != "ACCEPTED" && resName != "REPLACED") return@SafeHook
             val req = p.args.getOrNull(0)
             val srcName = extractTooltipSource(req, sourceCls)
-            val fromVoice = isVoiceTooltipSource(srcName)
+            if (srcName.equals("VOICE_SEND_MODE", ignoreCase = true) &&
+                android.os.SystemClock.uptimeMillis() - lastVoiceSendAnnouncedAt in 0L..1200L) {
+                L.i("说完即发已由状态钩子播报，跳过重复工具栏提示")
+                return@SafeHook
+            }
+            val fromVoice = ToolbarTooltipPolicy.isVoiceTooltipSource(srcName)
             val text = extractTooltipText(req, styleCls)
                 .ifBlank { collectViewText(p.thisObject as? View) }
                 .trim()
@@ -616,12 +751,6 @@ object ToolbarInject {
         } catch (_: Throwable) {
             ""
         }
-    }
-
-    private fun isVoiceTooltipSource(sourceName: String): Boolean {
-        if (sourceName.isEmpty()) return false
-        val upper = sourceName.uppercase()
-        return upper.contains("VOICE") || upper.contains("ASR") || upper.contains("SPEECH")
     }
 
     private fun extractTooltipText(req: Any?, styleCls: Class<*>?): String {
