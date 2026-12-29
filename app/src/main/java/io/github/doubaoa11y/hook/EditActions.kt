@@ -2409,8 +2409,13 @@ object EditActions {
                 Speaker.unmute()
                 Speaker.echo(GestureSpeechFormat.pasted(label, raw.length))
                 L.i("粘贴成功：字数 ${before.length} → ${now.length}")
-                // 粘进来字以后编辑菜单要换成完整那套（并从“粘贴”回到“双击跳行首行尾”）
-                EditOptions.invalidate()
+                // 粘进来字以后编辑菜单要换成完整那套（并从“粘贴”回到“双击跳行首行尾”）。
+                // ours.6：此前只 invalidate 不动停靠项，轮盘钉在粘贴上双击双粘；
+                // 带守卫 markTyped 与旧模块 afterPaste 语义对齐（框变空只刷新状态）。
+                when (PasteDockPolicy.afterPasteSuccess(now)) {
+                    PasteDockPolicy.Dock.MARK_TYPED -> EditOptions.markTyped()
+                    PasteDockPolicy.Dock.INVALIDATE -> EditOptions.invalidate()
+                }
                 return@postDelayed
             }
             if (ok && clip.isNullOrEmpty() && after != null) {

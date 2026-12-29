@@ -97,7 +97,8 @@ object NativeSettingsA11y {
             installCheckBoxes()
             installAssoEntries(cl)
             installCheckListLabeling(cl)
-            L.i("官方设置页无障碍在场：只补复选缺口，不抢官方标签")
+            installUnsupportedUnlock(cl)
+            L.i("官方设置页无障碍在场：只补复选缺口+解锁暂不支持行，不抢官方标签")
         } else {
             installMainPage(cl)
             installSwitches()
@@ -105,6 +106,7 @@ object NativeSettingsA11y {
             installSliders()
             installAssoEntries(cl)
             installGenericSweep(cl)
+            installUnsupportedUnlock(cl)
         }
         L.i("豆包设置页无障碍已装：行类 ${rowClasses.size}/3，复选框 ${checkboxCls != null}，滑块 ${sliderCls != null}")
     }
@@ -801,5 +803,167 @@ object NativeSettingsA11y {
             }
         }
         return n
+    }
+
+    // ---------------- 解锁官方「暂不支持设置」行（ours.6） ----------------
+    // 官方白名单外 13 行绑「××，暂不支持设置」且撤 ACTION_CLICK，
+    // :Setting 不压官方 Binding 故原样露出。按 SettingsUnlockPolicy 判定
+    // （标签后缀剥名覆盖无 id 版式行，已知 id 用行标题兜底）事后重绑
+    // delegate：正名 + 恢复点击（perform 时调行本体 performClick，
+    // 进子页走豆包原生点击路）。官方 Binding 在 attach/触摸探索变化时
+    // 会重 apply 覆盖，防覆盖三路：Binding update 后重扫宿主子树、
+    // 进页多时点重扫、节点生成/点击执行时末线拦截。
+
+    /** 已解锁行 -> 正名；官方覆盖 delegate 后靠它认回重绑（弱引用随页面释放）。 */
+    private val unlocked: MutableMap<View, String> =
+        Collections.synchronizedMap(WeakHashMap())
+
+    private val unlockLogged: MutableSet<String> =
+        Collections.synchronizedSet(HashSet())
+
+    private fun installUnsupportedUnlock(cl: ClassLoader) {
+        // 进页重扫（与扫漏同款多时点，动态建行/官方迟绑都盖住）
+        Hooker.findClassQuiet(BASE_FRAGMENT, cl)?.let { base ->
+            val hook = SafeHook("NativeSettingsA11y.unlockSweep", after = { p ->
+                val root = (p.args.getOrNull(0) as? View)
+                    ?: (try {
+                        XposedHelpers.callMethod(p.thisObject, "getView") as? View
+                    } catch (_: Throwable) {
+                        null
+                    }) ?: return@SafeHook
+                if (!on(root.context)) return@SafeHook
+                sweepUnlock(root)
+                root.post { if (on(root.context)) sweepUnlock(root) }
+                root.postDelayed({ if (on(root.context)) sweepUnlock(root) }, 400)
+                root.postDelayed({ if (on(root.context)) sweepUnlock(root) }, 1200)
+            })
+            Hooker.method(base, "onViewCreated", arrayOf(View::class.java, Bundle::class.java), hook)
+            Hooker.method(base, "onResume", emptyArray(), hook)
+        }
+        // 官方 Binding update 后重扫宿主子树（restore/重 apply 抹掉的补回来）
+        Hooker.findClassQuiet(
+            "com.bytedance.common_biz.ui.accessibility.ImeAccessibility\$Binding", cl
+        )?.let { binding ->
+            val update = binding.declaredMethods.singleOrNull {
+                OfficialA11ySuppressorPolicy.isBindingUpdateMethod(
+                    it.parameterTypes.size, it.returnType == Void.TYPE,
+                    java.lang.reflect.Modifier.isStatic(it.modifiers),
+                )
+            }
+            if (update != null) {
+                Hooker.hookMember(update, SafeHook("NativeSettingsA11y.unlockRelabel", after = { p ->
+                    val host = try {
+                        XposedHelpers.getObjectField(p.thisObject, "a") as? View
+                    } catch (_: Throwable) { null } ?: return@SafeHook
+                    if (on(host.context)) host.post { sweepUnlock(host) }
+                }))
+            }
+        }
+        // 末线一：节点生成时若官方标签又冒出来，当场剥名+恢复点击动作，
+        // 并排队重绑 delegate（本次节点已修正，下次走我方 delegate）。
+        Hooker.method(View::class.java, "onInitializeAccessibilityNodeInfo",
+            arrayOf(AccessibilityNodeInfo::class.java),
+            SafeHook("NativeSettingsA11y.unlockNode", after = { p ->
+                val v = p.thisObject as? View ?: return@SafeHook
+                val info = p.args[0] as? AccessibilityNodeInfo ?: return@SafeHook
+                val cd = info.contentDescription?.toString() ?: return@SafeHook
+                if (!cd.contains("暂不支持设置")) return@SafeHook
+                if (!on(v.context)) return@SafeHook
+                val label = SettingsUnlockPolicy.unlockLabel(entryName(v), cd, null)
+                    ?: return@SafeHook
+                info.contentDescription = label
+                info.isClickable = true
+                info.isFocusable = true
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
+                unlocked[v] = label
+                v.post { if (on(v.context)) applyUnlock(v, label) }
+            }))
+        // 末线二：官方 delegate 还在时双击执行被它吞掉，点击直达行本体。
+        Hooker.method(View::class.java, "performAccessibilityAction",
+            arrayOf(Int::class.javaPrimitiveType!!, Bundle::class.java),
+            SafeHook("NativeSettingsA11y.unlockClick", before = { p ->
+                if ((p.args[0] as? Int) != AccessibilityNodeInfo.ACTION_CLICK) return@SafeHook
+                val v = p.thisObject as? View ?: return@SafeHook
+                val known = unlocked.containsKey(v) ||
+                    v.contentDescription?.toString()?.contains("暂不支持设置") == true
+                if (!known || !on(v.context)) return@SafeHook
+                // 我方 delegate 在场时它自己会处理；这里只兜官方 delegate 覆盖的情形，
+                // 两路都调 performClick 不会双触发（before 设 result 即短路原方法）。
+                p.result = v.performClick()
+            }))
+    }
+
+    private fun sweepUnlock(root: View) {
+        try {
+            sweepUnlockView(root)
+        } catch (t: Throwable) {
+            L.hookError("NativeSettingsA11y.sweepUnlock", t)
+        }
+    }
+
+    private fun sweepUnlockView(v: View) {
+        val id = entryName(v)
+        val known = unlocked[v]
+        val title = if (known == null && SettingsUnlockPolicy.isUnlockId(id)) {
+            rowTitle(v, null) ?: firstText(v, null)
+        } else null
+        val label = known ?: SettingsUnlockPolicy.unlockLabel(
+            id, v.contentDescription?.toString(), title,
+        )
+        if (label != null) applyUnlock(v, label)
+        if (v is ViewGroup) {
+            for (i in 0 until v.childCount) sweepUnlockView(v.getChildAt(i))
+        }
+    }
+
+    private fun applyUnlock(v: View, label: String) {
+        unlocked[v] = label
+        try {
+            v.contentDescription = label
+            v.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            v.isFocusable = true
+            if (Build.VERSION.SDK_INT >= 28) v.isScreenReaderFocusable = true
+        } catch (_: Throwable) {
+        }
+        // 每次都重挂：官方重 apply 会换掉 delegate，守卫挡重挂正是 ours.3 教训。
+        v.accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                try {
+                    info.contentDescription = unlocked[host] ?: label
+                    info.isClickable = true
+                    info.isFocusable = true
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
+                    // 行内带开关的（如短信权限）状态一并报，不因换 delegate 丢状态
+                    val toggle = findToggle(host)
+                    val checked = toggle?.let { toggleChecked(it) }
+                    if (toggle != null && checked != null) {
+                        info.isCheckable = true
+                        info.isChecked = checked
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            info.stateDescription = if (toggle is CompoundButton) {
+                                SettingsLabelPolicy.switchState(checked)
+                            } else {
+                                SettingsLabelPolicy.checkState(checked, radio = true)
+                            }
+                        }
+                    }
+                } catch (t: Throwable) {
+                    L.hookError("NativeSettingsA11y.unlockNodeInfo", t)
+                }
+            }
+
+            override fun performAccessibilityAction(
+                host: View, action: Int, args: Bundle?,
+            ): Boolean {
+                if (action == AccessibilityNodeInfo.ACTION_CLICK) {
+                    return host.performClick()
+                }
+                return super.performAccessibilityAction(host, action, args)
+            }
+        }
+        if (unlockLogged.add("${entryName(v) ?: "?"}:$label")) {
+            L.i("设置页暂不支持行已解锁：$label（id=${entryName(v) ?: "无"}）")
+        }
     }
 }

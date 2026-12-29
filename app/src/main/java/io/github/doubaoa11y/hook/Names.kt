@@ -79,6 +79,9 @@ object Names {
         "btn_switch_window" to "切换窗口",
         "btn_pinyin9_keyboard_side" to "九键侧栏",
         "btn_landscape_26_layout" to "横屏布局",
+        // 智能整理后的临时还原钮（ours.6：官方标暂不支持、模块此前无读名）
+        "temp_restore_text" to "还原文字",
+        "temp_restore_text_round" to "还原文字",
     )
 
     /** 没有文字也没有描述的控件：按资源 id 名称给中文名 */
@@ -155,6 +158,18 @@ object Names {
         "btn_toolbox_back" to "返回",
         // 剪贴板、常用语
         "btn_add_common_phrase" to "添加常用语",
+        // 剪贴板/常用语多选（ours.6 解锁原生：入口+选择工具栏补名；
+        // 每条的勾选框原生已带条目文字作描述+标准勾选状态，不另命名）
+        "btn_select_clipboard" to "多选",
+        "btn_select_common_phrase" to "多选",
+        "clipboard_selection_all" to "全选",
+        "clipboard_selection_delete" to "删除",
+        "clipboard_selection_done" to "完成",
+        "phrase_selection_all" to "全选",
+        "phrase_selection_delete" to "删除",
+        "phrase_selection_done" to "完成",
+        "phrase_selection_pin" to "置顶",
+        "phrase_selection_unpin" to "取消置顶",
         "btn_close_clipboard_clear_view" to "关闭",
         "btn_close_clipboard_common_phrase" to "关闭",
         "btn_close_clipboard_history" to "关闭",
