@@ -58,6 +58,10 @@ object UndoRecorder {
     private var echoSkipArmed = false
     @Volatile
     private var echoSkipUntil = 0L
+    @Volatile
+    private var lastCompStart = -1
+    @Volatile
+    private var lastCompEnd = -1
 
     /** reset 后首快照的基线保留（0.7.40 首句修） */
     private val pendingBaseline = PendingBaseline()
@@ -92,6 +96,8 @@ object UndoRecorder {
         )
         baseline = null
         echoSkipArmed = false
+        lastCompStart = -1
+        lastCompEnd = -1
         latestGen++
         if (!sameEditor) UndoHistory.clear()
     }
@@ -103,7 +109,8 @@ object UndoRecorder {
     fun primeBaselineIfNeeded() {
         if (!shouldPrimeBaseline(baseline != null, pendingBaseline.hasPending(), Config.b("moduleOn"))) return
         if (extractionQueued) return
-        submit(latestGen)
+        val (cs, ce) = UndoRecorderPolicy.captureComp(lastCompStart, lastCompEnd)
+        submit(latestGen, cs, ce)
     }
 
     /**
@@ -112,10 +119,20 @@ object UndoRecorder {
      */
     fun requestPostFinalCapture() {
         if (!Config.b("moduleOn")) return
-        L.i("撤销定稿补提 延迟=${POST_FINAL_CAPTURE_DELAY_MS}ms")
-        main.postDelayed({
-            if (!extractionQueued) submit(latestGen)
-        }, POST_FINAL_CAPTURE_DELAY_MS)
+        L.a("撤销定稿补提 延迟=${POST_FINAL_CAPTURE_DELAY_MS}ms")
+        main.postDelayed({ captureWithRetry(3) }, POST_FINAL_CAPTURE_DELAY_MS)
+    }
+
+    private fun captureWithRetry(left: Int) {
+        if (!extractionQueued) {
+            val (cs, ce) = UndoRecorderPolicy.captureComp(lastCompStart, lastCompEnd)
+            submit(latestGen, cs, ce)
+        } else if (left > 0) {
+            L.a("撤销补提排队重试 剩=$left")
+            main.postDelayed({ captureWithRetry(left - 1) }, 300L)
+        } else {
+            L.a("撤销补提放弃 提取一直排队")
+        }
     }
 
     /** 撤销/恢复执行前武装回声跳过（UndoHistory onBeforeExecute 调）。 */
@@ -126,6 +143,9 @@ object UndoRecorder {
 
     /** onUpdateSelection 到达：组词区随回调参数传入，提取快照差值记账。 */
     fun onSelection(candStart: Int, candEnd: Int) {
+        val (cs, ce) = UndoRecorderPolicy.captureComp(candStart, candEnd)
+        lastCompStart = cs
+        lastCompEnd = ce
         if (!InputPrivacy.mayRead() || InputPrivacy.isCurrentPassword()) return
         val gen = ++latestGen
         submit(gen, candStart, candEnd)
@@ -162,6 +182,7 @@ object UndoRecorder {
                     // 首句修（0.7.40）：同框保留的旧基线作 old 补记一次；
                     // 换框无保留，仍只立基线。
                     val pending = pendingBaseline.takeOld()
+                    L.a("撤销首快照 pending=${pending != null} new=${s.text.length} comp=${s.compStart}-${s.compEnd}")
                     if (pending != null) {
                         record(
                             Baseline(pending.text, pending.compStart, pending.compEnd, pending.truncated),
@@ -170,21 +191,23 @@ object UndoRecorder {
                     }
                     return@post
                 }
-                if (old.text == s.text) return@post
                 record(old, s)
             }
         }
     }
 
     private fun record(old: Baseline, s: Baseline) {
-        if (old.text == s.text) return
+        if (!UndoRecorderPolicy.shouldForward(
+                old.text, old.compStart, old.compEnd, s.text, s.compStart, s.compEnd
+            )
+        ) return
         if (echoSkipArmed && SystemClock.uptimeMillis() <= echoSkipUntil) {
             echoSkipArmed = false
+            L.a("撤销记账跳过 回声窗 old=${old.text.length} new=${s.text.length}")
             return
         }
         echoSkipArmed = false
-        L.i("撤销记账 old=${old.text.length} new=${s.text.length}")
-        UndoHistory.recordChange(
+        val recorded = UndoHistory.recordChange(
             UndoHistory.HistoryChange(
                 oldText = old.text,
                 oldCompStart = old.compStart,
@@ -194,6 +217,10 @@ object UndoRecorder {
                 newCompEnd = s.compEnd,
                 truncated = s.truncated || old.truncated,
             )
+        )
+        L.a(
+            "撤销记账 old=${old.text.length} new=${s.text.length} " +
+                "oldComp=${old.compStart}-${old.compEnd} newComp=${s.compStart}-${s.compEnd} 入账=$recorded"
         )
     }
 

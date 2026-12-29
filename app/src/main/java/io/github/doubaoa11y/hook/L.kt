@@ -36,6 +36,9 @@ object L {
 
     fun w(msg: String) = out(Log.WARN, msg, true)
 
+    /** 恒记诊断行（不依赖 runLog）：只许长度/状态类无输入内容的信息，导出必含。 */
+    fun a(msg: String) = out(Log.INFO, msg, true)
+
     fun e(msg: String, t: Throwable? = null) {
         out(Log.ERROR, if (t == null) msg else msg + "\n" + Log.getStackTraceString(t), true)
     }

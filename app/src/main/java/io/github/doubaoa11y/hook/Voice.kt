@@ -294,6 +294,7 @@ object Voice {
     }
 
     private fun captureForUndo(event: VoiceUndoCapturePolicy.Event) {
+        L.a("语音撤销触发 event=$event recording=$recording")
         if (!VoiceUndoCapturePolicy.shouldCapture(event, recording)) return
         try { UndoRecorder.requestPostFinalCapture() } catch (t: Throwable) { L.hookError("Voice.undoCapture", t) }
     }

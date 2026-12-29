@@ -1897,6 +1897,7 @@ object EditActions {
         } else {
             UndoHistory.toggle(applier, composing, len) { UndoRecorder.armEchoSkip() }
         }
+        L.a("撤销执行 redoOnly=$redoOnly 结果=${outcome.javaClass.simpleName} composing=$composing len=$len")
         ownFeedback = true
         Speaker.unmute()
         Speaker.speak(outcome.announce)
