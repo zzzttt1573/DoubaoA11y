@@ -11,9 +11,9 @@ import io.github.doubaoa11y.ConfigSpec
  * 芯片直接调动作、不经过手势。可自定义增/删/顺序，存串走 ConfigSpec
  * 的 toolbarTools（逗号拼 key，空＝默认三项，整行永不为空）。
  *
- * 功能池 76 项全集的 key/标签/路由表在 ConfigSpec.TOOLBAR_ROW_TOOLS
+ * 功能池 77 项全集的 key/标签/路由表在 ConfigSpec.TOOLBAR_ROW_TOOLS
  * （纯数据，设置页与 hook 共用一份）；本文件的 Tool 由它构建。
- * REDO 出池（上游无恢复），存串含 REDO 时解析自动丢弃。
+ * REDO ours.2 随自研双栈回池。
  * 芯片尺寸向豆包原生工具栏看齐（48dp 高、11sp 字、8dp 横内边距、
  * 4dp 间距，一行约六颗），超出换行、行数不限。标签全池唯一，
  * 布局层凭标签认芯片（切换芯片两标签与池标签互不相同）。
@@ -44,7 +44,7 @@ object SwitchToolbarPolicy {
         override fun toString(): String = key
     }
 
-    /** 工具池 76 项（添加页顺序即 ConfigSpec 表序） */
+    /** 工具池 77 项（添加页顺序即 ConfigSpec 表序） */
     val POOL: List<Tool> = ConfigSpec.TOOLBAR_ROW_TOOLS.map {
         Tool(it.key, it.label, it.act, it.nativeKey, it.fallbackAct)
     }

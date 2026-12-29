@@ -39,6 +39,12 @@ object Names {
         return t
     }
 
+    /** 纯读法（不读配置）：撤销播报用，单测可跑、不触发 Config 初始化。 */
+    fun spokenPure(s: String): String {
+        val t = s.trim()
+        return punct[t] ?: t
+    }
+
     /**
      * 豆包工具栏按钮把内部标识写在 contentDescription 里（自己的代码也靠它找按钮，不能改），
      * 读屏读到的就是“btn_speech_bar_two”这样的字。这里只在无障碍节点上换成中文。

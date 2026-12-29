@@ -47,6 +47,8 @@ object ServiceHooks {
                 val identity = "${ei?.packageName}/${ei?.fieldId}/${ei?.inputType}"
                 val ic = ViewA11yHooks.service?.currentInputConnection
                 if (editorConnection !== ic || editorIdentity != identity || p.args[1] != true) {
+                    // 换输入框清撤销双栈并重立基线（ours.2 自研撤销记录侧）
+                    guarded("UndoRecorder.reset") { UndoRecorder.reset() }
                     editorConnection = ic
                     KeyboardOps.cancelOrganizeWatch()
                     Voice.onInputEnd()
@@ -70,6 +72,7 @@ object ServiceHooks {
             EditOptions.onSelection(newSelStart, newSelEnd)
             Candidates.onExternalSelection(newSelStart, newSelEnd, candStart, candEnd)
             EditActions.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd)
+            guarded("UndoRecorder.onSelection") { UndoRecorder.onSelection(candStart, candEnd) }
             if (KeyboardOps.isWatchingOrganize) KeyboardOps.onEditorTextMayHaveChanged()
         }))
         installHideHooks(cl)

@@ -7,8 +7,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 键盘上方工具栏整行纯逻辑（复合版段3）：功能池 76 项全集
- * （ACT 派生 57＋原生 Q 14＋额外 5，REDO 出池）、默认三项、
+ * 键盘上方工具栏整行纯逻辑（复合版段3）：功能池 77 项全集
+ * （ACT 派生 58＋原生 Q 14＋额外 5，REDO ours.2 回池）、默认三项、
  * 存串解析、增删换位、换行布局。池表在 ConfigSpec 纯数据，
  * 本策略由它构建 Tool，设置页与 hook 共用一份表不漂移。
  */
@@ -17,17 +17,17 @@ class SwitchToolbarPolicyTest {
     private val p = SwitchToolbarPolicy
 
     @Test
-    fun pool_has76ToolsWithUniqueKeysAndLabels() {
-        assertEquals(76, p.POOL.size)
-        assertEquals(76, p.POOL.map { it.key }.toSet().size)
-        assertEquals(76, p.POOL.map { it.label }.toSet().size)
-        assertEquals(76, ConfigSpec.TOOLBAR_ROW_TOOLS.size)
+    fun pool_has77ToolsWithUniqueKeysAndLabels() {
+        assertEquals(77, p.POOL.size)
+        assertEquals(77, p.POOL.map { it.key }.toSet().size)
+        assertEquals(77, p.POOL.map { it.label }.toSet().size)
+        assertEquals(77, ConfigSpec.TOOLBAR_ROW_TOOLS.size)
     }
 
     @Test
-    fun pool_routeCounts_act57Native14Extra5() {
+    fun pool_routeCounts_act58Native14Extra5() {
         val byRoute = p.POOL.groupBy { p.routeKind(it) }
-        assertEquals(57, byRoute[SwitchToolbarPolicy.Route.ACT]?.size)
+        assertEquals(58, byRoute[SwitchToolbarPolicy.Route.ACT]?.size)
         assertEquals(14, byRoute[SwitchToolbarPolicy.Route.NATIVE]?.size)
         assertEquals(5, byRoute[SwitchToolbarPolicy.Route.EXTRA]?.size)
     }
@@ -35,10 +35,10 @@ class SwitchToolbarPolicyTest {
     @Test
     fun pool_actToolsCoverAllNonEmptyActsExceptMergedThree() {
         val acts = p.POOL.filter { it.act != ConfigSpec.ACT_NONE }.map { it.act }.toSet()
-        // 60 个非空 ACT 减合并掉的 READ_ALL / CLIPBOARD / PHRASES
+        // 61 个非空 ACT 减合并掉的 READ_ALL / CLIPBOARD / PHRASES
         // （后两者作原生项的兜底 fallbackAct，不占池位）
         val merged = setOf(ConfigSpec.ACT_READ_ALL, ConfigSpec.ACT_CLIPBOARD, ConfigSpec.ACT_PHRASES)
-        assertEquals((1..60).toSet() - merged, acts)
+        assertEquals((1..61).toSet() - merged, acts)
     }
 
     @Test
@@ -59,8 +59,8 @@ class SwitchToolbarPolicyTest {
     }
 
     @Test
-    fun pool_redoIsOutAndUnknownKeyIsNull() {
-        assertNull(SwitchToolbarPolicy.Tool.fromKey("REDO"))
+    fun pool_redoIsInAndUnknownKeyIsNull() {
+        assertEquals(ConfigSpec.ACT_REDO, SwitchToolbarPolicy.Tool.fromKey("REDO")?.act)
         assertNull(SwitchToolbarPolicy.Tool.fromKey("NATIVE_TEXT_ORGANIZE"))
         assertNull(SwitchToolbarPolicy.Tool.fromKey("NO_SUCH_TOOL"))
     }
@@ -81,12 +81,12 @@ class SwitchToolbarPolicyTest {
     @Test
     fun parse_keepsOrderDropsUnknownAndDuplicatesFirstWins() {
         val tools = p.parse("PASTE,REDO,UNDO,PASTE,NOPE, TAB ")
-        assertEquals(listOf("PASTE", "UNDO", "TAB"), tools.map { it.key })
+        assertEquals(listOf("PASTE", "REDO", "UNDO", "TAB"), tools.map { it.key })
     }
 
     @Test
     fun parse_allUnknown_givesDefaults() {
-        assertEquals(p.DEFAULT, p.parse("REDO,NOPE"))
+        assertEquals(p.DEFAULT, p.parse("NOPE,ALSO_NOPE"))
     }
 
     @Test
@@ -150,7 +150,7 @@ class SwitchToolbarPolicyTest {
     fun configSpecKeyHelpers_matchPolicySemantics() {
         assertEquals(listOf("UNDO", "HIDE_IME", "OPEN_SETTINGS"),
             ConfigSpec.parseToolbarToolKeys(""))
-        assertEquals(listOf("PASTE", "TAB"),
+        assertEquals(listOf("PASTE", "REDO", "TAB"),
             ConfigSpec.parseToolbarToolKeys("PASTE,REDO,TAB,PASTE"))
         assertEquals("PASTE,TAB", ConfigSpec.serializeToolbarToolKeys(listOf("PASTE", "TAB")))
         assertEquals(listOf("TAB", "PASTE"),

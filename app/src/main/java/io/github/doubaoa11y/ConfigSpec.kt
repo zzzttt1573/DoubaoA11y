@@ -442,6 +442,8 @@ object ConfigSpec {
     // 切换豆包常用语（带序号朗读，紧接着双击可直接上屏）
     const val ACT_PREV_PHRASE = 59
     const val ACT_NEXT_PHRASE = 60
+    // 恢复（自研双栈 redo，复合版 ours.2；可绑手势，默认不绑）
+    const val ACT_REDO = 61
 
     /**
      * 动作表：id 到名字。设置页和豆包进程都用这一份。
@@ -473,6 +475,7 @@ object ConfigSpec {
         ACT_DELETE_NEXT_SENTENCE to "删除下一句",
         ACT_CLEAR_TEXT to "清空文本",
         ACT_UNDO to "撤销",
+        ACT_REDO to "恢复",
         ACT_COPY to "复制",
         ACT_CUT to "剪切",
         ACT_PASTE to "粘贴",
@@ -585,16 +588,15 @@ object ConfigSpec {
 
     // ---------------- 键盘上方整行工具栏（复合版段3） ----------------
     //
-    // 功能池全集 76 项 = ACT 派生 57 + 原生工具栏 Q 键 14 + 额外 5。
+    // 功能池全集 77 项 = ACT 派生 58 + 原生工具栏 Q 键 14 + 额外 5。
     // 池表是纯数据（key/标签/路由），设置页（ui 进程）与 hook 共用这一份，
     // 避免两份表漂移；执行分发在 hook/SwitchToolbar.performTool：
     // act != ACT_NONE 走 GestureMap.run(act)（收起/发送三项走工具栏专用路），
     // nativeKey != null 走 ToolbarInject.triggerToolbarAction(nativeKey)
     // （剪贴板/常用语 Q 不通时退 fallbackAct 按名点按），
     // 两者皆空的额外 5 项按 key 直调（打开设置/逐字朗读/Tab/剪贴板与常用语上屏确认）。
-    // 我方 fork 的 REDO（恢复）在上游无等价物，出池；存串里含 REDO 时解析自动丢弃。
-    // 60 个非空 ACT 中 READ_ALL 与 READ_EDITOR 同函数合并，CLIPBOARD/PHRASES
-    // 并入原生项作兜底，故 ACT 派生 57 项。
+    // REDO（恢复）ours.2 随自研双栈回池。61 个非空 ACT 中 READ_ALL 与
+    // READ_EDITOR 同函数合并，CLIPBOARD/PHRASES 并入原生项作兜底，故 ACT 派生 58 项。
 
     class ToolbarToolSpec(
         val key: String,
@@ -630,6 +632,7 @@ object ConfigSpec {
         ToolbarToolSpec("DELETE_NEXT_SENTENCE", "删除下一句", ACT_DELETE_NEXT_SENTENCE),
         ToolbarToolSpec("CLEAR_TEXT", "清空文本", ACT_CLEAR_TEXT),
         ToolbarToolSpec("UNDO", "撤销", ACT_UNDO),
+        ToolbarToolSpec("REDO", "恢复", ACT_REDO),
         ToolbarToolSpec("ENTER", "换行", ACT_ENTER),
         ToolbarToolSpec("READ_EDITOR", "朗读编辑框", ACT_READ_EDITOR),
         ToolbarToolSpec("READ_LINE", "朗读当前行", ACT_READ_LINE),

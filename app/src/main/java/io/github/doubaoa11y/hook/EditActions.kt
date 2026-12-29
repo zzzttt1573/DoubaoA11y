@@ -1885,60 +1885,32 @@ object EditActions {
         if (t.isEmpty()) Speaker.speak("选中的是空白") else Speaker.speak("${t}，已选中")
     }
 
-    private fun sendCtrlZ(ic: InputConnection) {
-        try {
-            val t = SystemClock.uptimeMillis()
-            val meta = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
-            ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_Z, 0, meta))
-            ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_Z, 0, meta))
-        } catch (t: Throwable) {
-            L.hookError("EditActions.undoCtrlZ", t)
-        }
-    }
+    /**
+     * 撤销（复合版 ours.2 自研双栈，替换系统 undo＋Ctrl+Z）：一个动作
+     * 来回切——undo 栈非空就撤销，空了再按就恢复。记录侧 UndoRecorder
+     * 快照差值记账，执行前武装回声跳过防自记账。播报走 UndoHistory
+     * 文案（撤销 插入：X 等），空栈/组词/失败都有话，不静默。
+     */
+    fun undo() = runUndoToggle(redoOnly = false)
 
-    /** 撤销上一次编辑：优先执行系统 undo，未生效或不支持时自动发送 Ctrl+Z 快捷键兜底 */
-    fun undo() {
-        val ic = ic() ?: return
-        val before = snapshot(ic)?.text
-        val ctxOk = try {
-            ic.performContextMenuAction(android.R.id.undo)
-        } catch (t: Throwable) {
-            L.hookError("EditActions.undo", t)
-            false
+    /** 恢复（单独可绑动作，默认不绑）：只往前恢复，不来回切。 */
+    fun redo() = runUndoToggle(redoOnly = true)
+
+    private fun runUndoToggle(redoOnly: Boolean) {
+        val ic = ic()
+        clearSelectionState(if (redoOnly) "恢复" else "撤销")
+        val applier = ic?.let { UndoHistory.RealApplier(it) }
+        val composing = Candidates.composing
+        val len = UndoRecorder.textLength(ic)
+        val outcome = if (redoOnly) {
+            UndoHistory.redo(applier, composing, len) { UndoRecorder.armEchoSkip() }
+        } else {
+            UndoHistory.toggle(applier, composing, len) { UndoRecorder.armEchoSkip() }
         }
-        if (!ctxOk) {
-            sendCtrlZ(ic)
-        }
-        clearSelectionState("撤销")
-        val generation = selectionGeneration
-        postEdit(ic, generation, 70) {
-            val after = snapshot(ic)?.text
-            val changed = before != null && after != null && after != before
-            if (changed) {
-                Speaker.speak("已撤销")
-                EditOptions.invalidate()
-                return@postEdit
-            }
-            if (ctxOk && before != null) {
-                // 部分编辑框 performContextMenuAction(undo) 返回 true 但未实际改动文本，补发一次 Ctrl+Z
-                sendCtrlZ(ic)
-                postEdit(ic, generation, 70) {
-                    val after2 = snapshot(ic)?.text
-                    val changed2 = after2 != null && after2 != before
-                    if (changed2) {
-                        Speaker.speak("已撤销")
-                        EditOptions.invalidate()
-                    } else {
-                        Speaker.speak("没有可撤销的内容")
-                    }
-                }
-            } else if (ctxOk || before == null) {
-                Speaker.speak("已撤销")
-                EditOptions.invalidate()
-            } else {
-                Speaker.speak("这个输入框不支持撤销")
-            }
-        }
+        ownFeedback = true
+        Speaker.unmute()
+        Speaker.speak(outcome.announce)
+        if (outcome is UndoHistory.Outcome.Executed) EditOptions.invalidate()
     }
 
     /** 清空文本：优先采用 deleteSurroundingText(MAX_VALUE) 直清，残留时再走全选+延后删除兜底 */
@@ -2513,7 +2485,7 @@ object EditActions {
         ConfigSpec.ACT_SELECT_TEXT, ConfigSpec.ACT_DESELECT,
         ConfigSpec.ACT_DELETE_LEFT, ConfigSpec.ACT_DELETE_RIGHT,
         ConfigSpec.ACT_DELETE_PREV_SENTENCE, ConfigSpec.ACT_DELETE_NEXT_SENTENCE, ConfigSpec.ACT_ENTER,
-        ConfigSpec.ACT_CLEAR_TEXT, ConfigSpec.ACT_UNDO,
+        ConfigSpec.ACT_CLEAR_TEXT, ConfigSpec.ACT_UNDO, ConfigSpec.ACT_REDO,
         ConfigSpec.ACT_READ_EDITOR, ConfigSpec.ACT_READ_LINE, ConfigSpec.ACT_READ_ALL, ConfigSpec.ACT_READ_SELECTION,
         ConfigSpec.ACT_CHAR_COUNT, ConfigSpec.ACT_HINT,
         ConfigSpec.ACT_SELECT_ALL, ConfigSpec.ACT_COPY, ConfigSpec.ACT_PASTE, ConfigSpec.ACT_CUT,
@@ -2545,6 +2517,7 @@ object EditActions {
             ConfigSpec.ACT_DELETE_NEXT_SENTENCE -> deleteNextSentence()
             ConfigSpec.ACT_CLEAR_TEXT -> clearText()
             ConfigSpec.ACT_UNDO -> undo()
+            ConfigSpec.ACT_REDO -> redo()
             ConfigSpec.ACT_ENTER -> return enter()
             ConfigSpec.ACT_READ_EDITOR -> readEditor()
             ConfigSpec.ACT_READ_LINE -> readLine()
