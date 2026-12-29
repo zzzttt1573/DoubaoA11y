@@ -85,7 +85,11 @@ object FullscreenMode {
                 if (wanted && keyboardShown()) {
                     if (!active) attach("有候选时开启上半屏手势（$why）")
                 } else if (active || layer != null) {
-                    detach("候选结束关闭上半屏手势（$why）")
+                    if (VirtualKeys.voiceHeld()) {
+                        L.i("空格语音进行中，延后关闭上半屏手势（$why）")
+                    } else {
+                        detach("候选结束关闭上半屏手势（$why）")
+                    }
                 }
             }
         }

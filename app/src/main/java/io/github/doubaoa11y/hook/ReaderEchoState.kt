@@ -56,7 +56,8 @@ class CandidateOriginState {
         if (moved && source == Input.COMPOSING) return
         if (associative) open = false // 等待本次输入的快照，旧联想不能变成组字候选
         residual = false
-        pending = source
+        // 手写识别后宿主可能同步写入 setComposingText，保留 HANDWRITING 来源以免后续空拼音/闲置回调误清会话
+        pending = if (pending == Input.HANDWRITING && source == Input.COMPOSING) Input.HANDWRITING else source
         moved = false
         associative = false
     }
@@ -469,5 +470,105 @@ object PhraseNavPolicy {
         val normalized = raw.replace("\r\n", "\n").trim()
         if (normalized.isEmpty()) return "空白"
         return normalized.replace('\n', '，')
+    }
+}
+
+/** 工具栏提示条来源分类：排除「说完即发」开关提示，仅将语音录音/识别引导来源视为语音期提示。 */
+object ToolbarTooltipPolicy {
+    fun isVoiceTooltipSource(sourceName: String): Boolean {
+        if (sourceName.isEmpty()) return false
+        val upper = sourceName.uppercase()
+        if (upper == "VOICE_SEND_MODE") return false
+        return upper.contains("VOICE") || upper.contains("ASR") || upper.contains("SPEECH")
+    }
+}
+
+/** 工具栏「说完即发」状态文案：悬停/聚焦朗读与点击切换反馈共用。 */
+object VoiceSendPolicy {
+    fun buttonLabel(enabled: Boolean?): String = when (enabled) {
+        true -> "说完即发，已开启"
+        false -> "说完即发，已关闭"
+        null -> "说完即发"
+    }
+}
+
+/**
+ * 撤销核验策略：
+ * - 只有完整快照（未截断）且前后均可读取、明确未变化时，才允许对 ctxOk==true 的编辑框补发一次 Ctrl+Z，
+ *   避免慢响应或超长文本截断导致“一次撤销发两次”的双重撤销；
+ * - 不可读（如密码框）时仅在系统撤销或 Ctrl+Z 至少有一项派发成功时才报已撤销，避免失败仍误报。
+ */
+object UndoVerifyPolicy {
+    enum class Outcome { UNDONE, NO_EFFECT, UNSUPPORTED }
+
+    fun shouldFallbackCtrlZ(
+        ctxOk: Boolean,
+        beforePresent: Boolean,
+        beforeComplete: Boolean,
+        afterPresent: Boolean,
+        changed: Boolean,
+    ): Boolean = ctxOk && beforePresent && beforeComplete && afterPresent && !changed
+
+    fun decide(
+        ctxOk: Boolean,
+        ctrlZSent: Boolean,
+        beforePresent: Boolean,
+        beforeComplete: Boolean,
+        afterPresent: Boolean,
+        changed: Boolean,
+    ): Outcome {
+        if (changed) return Outcome.UNDONE
+        if (!beforePresent || !afterPresent || !beforeComplete) {
+            return if (ctxOk || ctrlZSent) Outcome.UNDONE else Outcome.UNSUPPORTED
+        }
+        return if (ctxOk) Outcome.NO_EFFECT else Outcome.UNSUPPORTED
+    }
+}
+
+/**
+ * 语音开始提示音状态机：
+ * 豆包自绘空格长按在 100ms 先通过 KEY_START_RECORD(32) 预启动 AudioRecord（此时尚未进入 ASR），
+ * 175ms 才通过 StartAsrOnSpaceLPress 真正进入语音识别。
+ * 预录音阶段挂起提示音，待真正进入 ASR 再播；若在预录音阶段被取消则永不播报“幽灵提示音”。
+ */
+class VoiceStartSoundGate {
+    private var preRecordUntil = 0L
+    private var soundPending = false
+    private var soundPlayed = false
+
+    fun notePreRecord(nowMs: Long, windowMs: Long = 450L) {
+        preRecordUntil = nowMs + windowMs.coerceAtLeast(0L)
+    }
+
+    /** AudioRecord 开始录音时调用；返回 true 表示应立即播放语音开始提示音。 */
+    fun onRecordStart(nowMs: Long): Boolean {
+        val inPreRecord = preRecordUntil > 0L && nowMs < preRecordUntil
+        if (inPreRecord) {
+            soundPending = true
+            soundPlayed = false
+            return false
+        }
+        preRecordUntil = 0L
+        soundPending = false
+        soundPlayed = true
+        return true
+    }
+
+    /** StartAsrOnSpaceLPress 未被拦截且真正进入 ASR 时调用；返回 true 表示应补播此前挂起的提示音。 */
+    fun onSpaceAsrEntered(recording: Boolean): Boolean {
+        preRecordUntil = 0L
+        if (recording && soundPending && !soundPlayed) {
+            soundPending = false
+            soundPlayed = true
+            return true
+        }
+        soundPending = false
+        return false
+    }
+
+    fun onStopOrDiscard() {
+        preRecordUntil = 0L
+        soundPending = false
+        soundPlayed = false
     }
 }

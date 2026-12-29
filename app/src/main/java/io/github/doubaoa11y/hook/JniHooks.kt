@@ -13,7 +13,51 @@ object JniHooks {
 
     var jniClass: Class<*>? = null
         private set
+
+    private const val UNRESOLVED = Int.MIN_VALUE
+    private const val MISSING = Int.MIN_VALUE + 1
+
+    @Volatile
+    private var cachedKeyStartRecord: Int = UNRESOLVED
+    @Volatile
+    private var cachedKeyStopRecord: Int = UNRESOLVED
+
+    /**
+     * 懒读取 KeyboardJni 静态常量：禁止在 handleLoadPackage/install 阶段调用 Field.get(null)，
+     * 否则会提前触发 KeyboardJni.<clinit> -> IAppGlobals.<clinit>，在 ImeApplication.attachBaseContext
+     * 初始化 sApplication 之前抛出 NullPointerException，导致 ART 永久标记 IAppGlobals 初始化失败并持续闪退。
+     */
+    val keyStartRecord: Int?
+        get() = resolveStaticInt("KEY_START_RECORD", isStart = true)
+
+    val keyStopRecord: Int?
+        get() = resolveStaticInt("KEY_STOP_RECORD", isStart = false)
+
     private val main = Handler(Looper.getMainLooper())
+
+    private fun hasDeclaredField(cls: Class<*>, name: String): Boolean = try {
+        cls.getDeclaredField(name)
+        true
+    } catch (_: Throwable) {
+        false
+    }
+
+    private fun resolveStaticInt(name: String, isStart: Boolean): Int? {
+        val cached = if (isStart) cachedKeyStartRecord else cachedKeyStopRecord
+        if (cached != UNRESOLVED) return if (cached == MISSING) null else cached
+        val cls = jniClass ?: return null
+        val resolved = try {
+            val f = cls.getDeclaredField(name)
+            f.isAccessible = true
+            (f.get(null) as? Number)?.toInt()
+        } catch (t: Throwable) {
+            L.hookError("JniHooks.resolveStaticInt($name)", t)
+            null
+        }
+        val stored = resolved ?: MISSING
+        if (isStart) cachedKeyStartRecord = stored else cachedKeyStopRecord = stored
+        return resolved
+    }
 
     /** 需要记录的回调（按名称 hook 全部重载） */
     private val callbacks = listOf(
@@ -54,14 +98,40 @@ object JniHooks {
             if (A11yState.recording && Config.b("logJni")) L.i("JNI onCandidateBarCandidateLoadMore ${Fmt.args(p.args)}")
         }))
 
-        // 空格长按在语音启动前取消后，拦住原生层迟到的 StartAsrOnSpaceLPress，避免卡住语音面板
+        // 空格长按在语音启动前取消后：
+        // 1) 拦住原生层残留 100ms 定时器发出的预录音 KEY_START_RECORD(32)，避免幽灵提示音和 AudioRecord 泄漏；
+        //    正常进入预录音时通知 Voice 挂起提示音，待真正进入 ASR 再播。
+        // 2) 拦住迟到的 StartAsrOnSpaceLPress，正常放行时通知 Voice 补播提示音。
         val intType = Int::class.javaPrimitiveType!!
-        val spaceAsrGuard = SafeHook("space.cancelAsr", before = { p ->
-            if (A11yState.recording && VirtualKeys.shouldBlockSpaceAsr()) {
-                L.i("拦截已取消的空格长按语音 StartAsrOnSpaceLPress")
-                p.result = null
+        if (hasDeclaredField(c, "KEY_START_RECORD")) {
+            val preRecordGuard = SafeHook("space.preRecordGuard", before = { p ->
+                if (!A11yState.recording) return@SafeHook
+                val startRecordKey = keyStartRecord ?: return@SafeHook
+                val code = p.args.getOrNull(0) as? Int ?: return@SafeHook
+                if (code != startRecordKey) return@SafeHook
+                if (VirtualKeys.shouldBlockSpaceAsr()) {
+                    L.i("拦截已取消的空格预录音 DoFunctionKey($code)")
+                    p.result = null
+                    return@SafeHook
+                }
+                Voice.notePreRecord()
+            })
+            if (!Hooker.method(c, "DoFunctionKey", arrayOf(intType, String::class.java), preRecordGuard)) {
+                Hooker.method(c, "DoFunctionKey", arrayOf(intType), preRecordGuard)
             }
-        })
+        }
+        val spaceAsrGuard = SafeHook("space.cancelAsr",
+            before = { p ->
+                if (A11yState.recording && VirtualKeys.shouldBlockSpaceAsr()) {
+                    L.i("拦截已取消的空格长按语音 StartAsrOnSpaceLPress")
+                    p.result = null
+                }
+            },
+            after = { p ->
+                if (A11yState.recording && p.throwable == null && !VirtualKeys.shouldBlockSpaceAsr()) {
+                    Voice.onSpaceAsrEntered()
+                }
+            })
         if (!Hooker.method(c, "StartAsrOnSpaceLPress", arrayOf(intType, intType), spaceAsrGuard)) {
             L.w("StartAsrOnSpaceLPress(int, int) 未命中，降级按方法名拦截")
             Hooker.byName(c, "StartAsrOnSpaceLPress", spaceAsrGuard)

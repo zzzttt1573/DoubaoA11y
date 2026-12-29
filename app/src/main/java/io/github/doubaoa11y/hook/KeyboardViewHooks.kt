@@ -28,6 +28,9 @@ object KeyboardViewHooks {
     @Volatile
     var translateShown = false
         private set
+    @Volatile
+    private var asrViewRef: java.lang.ref.WeakReference<View>? = null
+    fun asrLongPressView(): View? = asrViewRef?.get()
     private var fDirty: Field? = null
     private var fWindowName: Field? = null
     private var fNativeId: Field? = null
@@ -74,6 +77,7 @@ object KeyboardViewHooks {
         }))
         Hooker.method(c, "setAsrLongPressView", arrayOf(Hooker.findClassQuiet("com.bytedance.android.input.speech.view.AsrLongPressView", cl) ?: Any::class.java),
             SafeHook("setAsrLongPressView", after = { p ->
+                (p.args[0] as? View)?.let { asrViewRef = java.lang.ref.WeakReference(it) }
                 L.i("setAsrLongPressView 窗口=${windowName(p.thisObject)} view=${p.args[0]}")
             }))
 

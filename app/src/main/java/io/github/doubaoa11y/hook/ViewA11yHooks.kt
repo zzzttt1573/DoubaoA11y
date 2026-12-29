@@ -180,7 +180,7 @@ object ViewA11yHooks {
     private const val NO_ENTRY = ""
     private val idNameCache = java.util.WeakHashMap<android.content.res.Resources, android.util.SparseArray<String>>()
 
-    private fun idName(v: View): String? {
+    internal fun idName(v: View): String? {
         val id = v.id
         if (id == View.NO_ID || id ushr 24 == 0) return null
         val res = try { v.resources } catch (_: Throwable) { return null } ?: return null

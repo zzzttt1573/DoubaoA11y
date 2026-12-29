@@ -9,10 +9,14 @@ package io.github.doubaoa11y
  */
 object ConfigSpec {
     /** 模块自己的版本（build.gradle.kts 从这里读） */
-    const val MODULE_VERSION_CODE = 74
-    const val MODULE_VERSION_NAME = "3.3.5-ours.12"
+    const val MODULE_VERSION_CODE = 75
+    const val MODULE_VERSION_NAME = "3.3.5-ours.13"
 
     const val TARGET_PACKAGE = "com.bytedance.android.doubaoime"
+    const val QQ_GROUP_NAME = "乐天的居家小屋"
+    const val QQ_GROUP = "1135031490"
+
+
     /** 已适配的豆包版本：版本号 -> 版本名 */
     val SUPPORTED_VERSIONS = mapOf(
         100504010L to "1.5.4",
@@ -27,9 +31,12 @@ object ConfigSpec {
     )
     val SUPPORTED_NAMES: String get() = SUPPORTED_VERSIONS.values.distinct().joinToString("、")
 
+    @JvmStatic
     fun isSupportedDoubao(versionCode: Long, versionName: String? = null): Boolean =
-        versionCode in SUPPORTED_VERSIONS ||
-            (!versionName.isNullOrBlank() && versionName.trim() in SUPPORTED_VERSIONS.values)
+        (
+            versionCode in SUPPORTED_VERSIONS ||
+                (!versionName.isNullOrBlank() && versionName.trim() in SUPPORTED_VERSIONS.values)
+            )
 
     /**
      * 设置页给豆包进程读配置的 ContentProvider authority。
