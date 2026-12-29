@@ -281,6 +281,7 @@ object ServiceHooks {
         guarded("ClipboardNav.init") { ClipboardNav.init(ctx) }
         guarded("PhraseNav.init") { PhraseNav.init(ctx) }
         guarded("TatansBridge.init") { TatansBridge.init(ctx) }
+        guarded("ClipPushWire.install") { ClipPushWire.install(ctx) }
         guarded("ServiceHooks.screenReceiver") { registerScreenReceiver(ctx) }
         guarded("JniHooks.traceAll") { if (Config.b("traceAllJni")) JniHooks.installTraceAll() }
         initialized = true

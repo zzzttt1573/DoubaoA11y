@@ -129,6 +129,7 @@ object ConfigSpec {
             "提示：豆包原生操作为：短按语音输入，空格上左右滑动可移动光标"),
         Item("nativeDelete", "删除键改为豆包原生操作", false, Group.FAST,
             "提示：豆包原生操作为：短按即可快速删除，按住左滑可以清空候选字"),
+        Item("clipPushTiantan", "复制内容同步到天坦剪贴板", false, Group.FAST),
         Item("nativeEnter", "回车键改为豆包原生操作", false, Group.FIXED,
             "提示：仅在快速输入或触摸浏览关闭、触摸直接到键盘时生效。打开后回车、发送键交给豆包处理，" +
                 "短按、长按和滑动行为以豆包设置为准；模块的回车键停留时间不再生效"),
