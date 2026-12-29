@@ -40,6 +40,17 @@ class SettingsUnlockPolicyTest {
         assertFalse(SettingsUnlockPolicy.isUnlockId("settings_guide_banner"))
     }
 
+    @Test fun disabledSuffixStrippedFromLabel() {
+        assertEquals(
+            "词库管理",
+            SettingsUnlockPolicy.unlockLabel("lexicon_management_list_item", "词库管理，已停用", null),
+        )
+        assertEquals(
+            "手写键盘",
+            SettingsUnlockPolicy.unlockLabel(null, "手写键盘，已停用", null),
+        )
+    }
+
     @Test fun unrelatedRowsUntouched() {
         assertNull(SettingsUnlockPolicy.unlockLabel("some_switch_row", "语音输入", "语音输入"))
         assertNull(SettingsUnlockPolicy.unlockLabel(null, null, "语音输入"))

@@ -867,11 +867,12 @@ object NativeSettingsA11y {
                 val v = p.thisObject as? View ?: return@SafeHook
                 val info = p.args[0] as? AccessibilityNodeInfo ?: return@SafeHook
                 val cd = info.contentDescription?.toString() ?: return@SafeHook
-                if (!cd.contains("暂不支持设置")) return@SafeHook
+                if (!cd.contains("暂不支持设置") && !cd.contains("已停用")) return@SafeHook
                 if (!on(v.context)) return@SafeHook
                 val label = SettingsUnlockPolicy.unlockLabel(entryName(v), cd, null)
                     ?: return@SafeHook
                 info.contentDescription = label
+                info.isEnabled = true
                 info.isClickable = true
                 info.isFocusable = true
                 info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
@@ -885,7 +886,7 @@ object NativeSettingsA11y {
                 if ((p.args[0] as? Int) != AccessibilityNodeInfo.ACTION_CLICK) return@SafeHook
                 val v = p.thisObject as? View ?: return@SafeHook
                 val known = unlocked.containsKey(v) ||
-                    v.contentDescription?.toString()?.contains("暂不支持设置") == true
+                    v.contentDescription?.toString()?.let { it.contains("暂不支持设置") || it.contains("已停用") } == true
                 if (!known || !on(v.context)) return@SafeHook
                 // 我方 delegate 在场时它自己会处理；这里只兜官方 delegate 覆盖的情形，
                 // 两路都调 performClick 不会双触发（before 设 result 即短路原方法）。
@@ -920,6 +921,7 @@ object NativeSettingsA11y {
         unlocked[v] = label
         try {
             v.contentDescription = label
+            v.isEnabled = true
             v.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             v.isFocusable = true
             if (Build.VERSION.SDK_INT >= 28) v.isScreenReaderFocusable = true
@@ -931,6 +933,7 @@ object NativeSettingsA11y {
                 super.onInitializeAccessibilityNodeInfo(host, info)
                 try {
                     info.contentDescription = unlocked[host] ?: label
+                    info.isEnabled = true
                     info.isClickable = true
                     info.isFocusable = true
                     info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)

@@ -764,23 +764,18 @@ object EditActions {
         ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_UP, code, 0, meta))
     }
 
-    /** 双击“默认”项：跳到全文末尾；已经在末尾就跳到开头。选择模式下保持锚点扩选到开头/末尾。 */
+    /**
+     * 双击默认项「开头结尾」（ours.7 照我方旧模块实现）：已在结尾跳开头，
+     * 否则跳结尾，setSelection 直改选区、播「开头/结尾，共N个字」。
+     * 上游旧路发 Ctrl+Home/End 按键，聊天编辑框不认、恒落结尾（真机病根）；
+     * 读不到快照照旧模块拒绝执行，不发按键兜底。选择模式保持锚点扩选不变。
+     */
     fun toggleEnd(): Boolean {
         Candidates.onCursorMove()
         val ic = ic() ?: return false
         val s = snapshot(ic) ?: run {
-            if (selecting) {
-                val t = SystemClock.uptimeMillis()
-                val meta = KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
-                ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MOVE_END, 0, meta))
-                ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MOVE_END, 0, meta))
-                return true
-            }
-            // 拿不到文本快照就发 MOVE_END（跳到结尾），至少光标能动
-            send(KeyEvent.KEYCODE_MOVE_END)
-            speechGate.markSkipNext(SystemClock.uptimeMillis())
-            scheduleAfterSelection("已到结尾")
-            return true
+            L.i("开头结尾：读不到编辑框窗口，拒绝执行")
+            return false
         }
         if (selecting && stillSelecting(s)) {
             val base = s.offset
@@ -790,16 +785,11 @@ object EditActions {
             extendToDocBoundary(ic, s, toStart = atEnd)
             return true
         }
-        val caret = s.indexOf(s.caret)
-        val atEnd = caret >= s.text.length
-        // 和豆包编辑面板“开头/末尾”按钮一样发 MOVE_HOME/MOVE_END（带 CTRL 跳到全文）
-        val meta = KeyEvent.META_CTRL_ON
-        val code = if (atEnd) KeyEvent.KEYCODE_MOVE_HOME else KeyEvent.KEYCODE_MOVE_END
-        val t = android.os.SystemClock.uptimeMillis()
-        ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, code, 0, meta))
-        ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_UP, code, 0, meta))
-        speechGate.markSkipNext(t)
-        scheduleAfterSelection(if (atEnd) "已到开头" else "已到结尾")
+        val r = StartEndPolicy.decide(s.indexOf(s.caret), s.text.length, s.complete)
+        val target = s.offset + r.target
+        ic.setSelection(target, target)
+        speechGate.markSkipNext(SystemClock.uptimeMillis())
+        scheduleAfterSelection(r.announce)
         return true
     }
 

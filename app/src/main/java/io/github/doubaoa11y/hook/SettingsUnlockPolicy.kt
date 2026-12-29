@@ -12,7 +12,7 @@ package io.github.doubaoa11y.hook
  * 保证官方覆盖后能重绑。引导横幅官方故意隐藏，不解锁。
  */
 object SettingsUnlockPolicy {
-    private const val UNSUPPORTED_SUFFIX = "暂不支持设置"
+    private val UNSUPPORTED_SUFFIXES = listOf("暂不支持设置", "已停用")
 
     /** 官方故意隐藏、不用解锁的行。 */
     private val EXCLUDED_IDS = setOf(
@@ -49,10 +49,12 @@ object SettingsUnlockPolicy {
     fun unlockLabel(idName: String?, contentDescription: String?, rowTitle: String?): String? {
         if (idName != null && idName in EXCLUDED_IDS) return null
         val cd = contentDescription?.trim().orEmpty()
-        if (cd.contains(UNSUPPORTED_SUFFIX)) {
-            val stripped = cd.substringBefore(UNSUPPORTED_SUFFIX)
-                .trim().trimEnd('，', ',', '、', '：', ':').trim()
-            if (stripped.isNotEmpty()) return stripped
+        for (suffix in UNSUPPORTED_SUFFIXES) {
+            if (cd.contains(suffix)) {
+                val stripped = cd.substringBefore(suffix)
+                    .trim().trimEnd('，', ',', '、', '：', ':').trim()
+                if (stripped.isNotEmpty()) return stripped
+            }
         }
         if (!isUnlockId(idName)) return null
         return rowTitle?.trim()?.takeIf { it.isNotEmpty() }
