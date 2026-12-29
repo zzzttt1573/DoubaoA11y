@@ -14,6 +14,13 @@ object SettingsLabelPolicy {
         else -> "未勾选"
     }
 
+    /** 单选组选项带组名：焦点落在选项行也知道是哪组（口水词去除，保留原文）。 */
+    fun groupLabel(section: String?, option: String?): String? {
+        val o = option?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val g = section?.trim()?.takeIf { it.isNotEmpty() && it != o } ?: return o
+        return "$g，$o"
+    }
+
     /** 可点行自己没文字没标签、行内有文字时才补，避免盖掉已有名字。 */
     fun needsRowLabel(
         clickable: Boolean,

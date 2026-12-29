@@ -28,6 +28,13 @@ class SettingsLabelPolicyTest {
         assertFalse(SettingsLabelPolicy.needsRowLabel(clickable = true, ownText = null, contentDescription = null, descendantText = null))
     }
 
+    @Test fun groupLabelPrefixesSectionTitle() {
+        assertEquals("口水词去除，保留原文", SettingsLabelPolicy.groupLabel("口水词去除", "保留原文"))
+        assertEquals("保留原文", SettingsLabelPolicy.groupLabel(null, "保留原文"))
+        assertEquals("保留原文", SettingsLabelPolicy.groupLabel("保留原文", "保留原文"))
+        assertNull(SettingsLabelPolicy.groupLabel("口水词去除", " "))
+    }
+
     @Test fun containerWithClickableChildrenNotLabeledAsRow() {
         assertFalse(SettingsLabelPolicy.isLeafRow(clickableDescendantCount = 3, hasToggle = false))
         assertTrue(SettingsLabelPolicy.isLeafRow(clickableDescendantCount = 0, hasToggle = false))

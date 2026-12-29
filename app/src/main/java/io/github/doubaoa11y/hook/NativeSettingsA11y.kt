@@ -322,7 +322,8 @@ object NativeSettingsA11y {
     }
 
     private fun attachCheckDelegate(stop: View, cb: View, label: String?, radio: Boolean) {
-        if (!attached.add(stop)) return
+        // 每次刷新都重挂：官方 Binding restore 会清 delegate，attached 守卫会挡住重挂（ours.3 真机漏标签嫌疑）
+        attached.add(stop)
         stop.accessibilityDelegate = object : View.AccessibilityDelegate() {
             override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
                 super.onInitializeAccessibilityNodeInfo(host, info)
@@ -358,11 +359,51 @@ object NativeSettingsA11y {
     }
 
     private fun checkLabel(cb: View, target: View): String? {
+        var option: String? = null
         for (name in listOf("check_box_text", "item_text")) {
             val t = (findById(target, name) as? TextView)?.text?.toString()?.trim()
-            if (!t.isNullOrEmpty()) return t
+            if (!t.isNullOrEmpty()) { option = t; break }
         }
-        return firstText(target, cb)
+        if (option == null) option = firstText(target, cb)
+        return SettingsLabelPolicy.groupLabel(sectionTitleOf(cb), option)
+    }
+
+    /** 单选列表的组标题：列表在父容器里的前一个兄弟（ImeImageTextComponent 分组头）文字。 */
+    private fun sectionTitleOf(cb: View): String? {
+        var list: View? = cb
+        var depth = 0
+        while (list != null && depth < 6 && checkboxListCls?.isInstance(list) != true) {
+            list = list.parent as? View; depth++
+        }
+        val l = list?.takeIf { checkboxListCls?.isInstance(it) == true } ?: return null
+        val parent = l.parent as? ViewGroup ?: return null
+        for (i in parent.indexOfChild(l) - 1 downTo 0) {
+            val sib = parent.getChildAt(i)
+            if (checkboxListCls?.isInstance(sib) == true) break
+            firstText(sib, null)?.let { return it }
+        }
+        return null
+    }
+
+    /** 单选列表逐行同步直写标签（setItems 后立刻，不等 post）：行+复选图都写组名，选项，状态。 */
+    private fun labelCheckList(list: View) {
+        if (list !is ViewGroup) return
+        for (i in 0 until list.childCount) {
+            val row = list.getChildAt(i)
+            val cb = findToggle(row) ?: continue
+            attachCheckBox(cb)
+            // 行本身也直写（焦点可能停行根，不停复选图）
+            val label = checkLabel(cb, row)
+            if (!label.isNullOrEmpty()) row.contentDescription = label
+            val checked = checkState(cb)
+            if (checked != null && Build.VERSION.SDK_INT >= 30) {
+                row.stateDescription = SettingsLabelPolicy.checkState(checked, radio = true)
+            }
+            try {
+                row.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                row.isFocusable = true
+            } catch (_: Throwable) {}
+        }
     }
 
     /** 列表里、选择卡里的是单选；同一页有两个以上的也是单选组；只有一个才是真复选 */
@@ -601,25 +642,47 @@ object NativeSettingsA11y {
                     null
                 }) ?: return@SafeHook
             if (!on(root.context)) return@SafeHook
+            sweepTree(root)
             root.post { if (on(root.context)) sweepTree(root) }
             root.postDelayed({ if (on(root.context)) sweepTree(root) }, 400)
+            root.postDelayed({ if (on(root.context)) sweepTree(root) }, 1200)
         })
         Hooker.method(base, "onViewCreated", arrayOf(View::class.java, Bundle::class.java), hook)
         Hooker.method(base, "onResume", emptyArray(), hook)
+        // 官方 Binding update/restore 可能清掉我方 delegate/important，之后重补宿主子树
+        Hooker.findClassQuiet(
+            "com.bytedance.common_biz.ui.accessibility.ImeAccessibility\$Binding", cl
+        )?.let { binding ->
+            val update = binding.declaredMethods.singleOrNull {
+                it.parameterTypes.isEmpty() && it.returnType == Void.TYPE &&
+                    !java.lang.reflect.Modifier.isStatic(it.modifiers)
+            }
+            if (update != null) {
+                Hooker.hookMember(update, SafeHook("NativeSettingsA11y.bindingRelabel", after = { p ->
+                    val host = try {
+                        XposedHelpers.getObjectField(p.thisObject, "a") as? View
+                    } catch (_: Throwable) { null } ?: return@SafeHook
+                    if (on(host.context)) host.post { sweepTree(host) }
+                }))
+            }
+        }
         // 单选列表动态建行：建完/改选后补扫该列表
         checkboxListCls?.let { cls ->
             val listHook = SafeHook("NativeSettingsA11y.checkList", after = { p ->
                 val v = p.thisObject as? View ?: return@SafeHook
-                if (on(v.context)) v.post { sweepTree(v) }
+                if (on(v.context)) { labelCheckList(v); v.post { labelCheckList(v) } }
             })
             Hooker.byName(cls, "setItems", listHook)
             Hooker.byName(cls, "a", listHook)
+            Hooker.byName(cls, "setSelectedIndex", listHook)
+            Hooker.byName(cls, "setRecommendation", listHook)
         }
     }
 
     private fun sweepTree(root: View) {
         try {
             sweepView(root)
+            L.i("设置页标签扫漏完成 root=${root.javaClass.simpleName}")
         } catch (t: Throwable) {
             L.hookError("NativeSettingsA11y.sweepTree", t)
         }
@@ -642,10 +705,11 @@ object NativeSettingsA11y {
     private fun labelClickableRow(v: View) {
         val ownText = (v as? TextView)?.text?.toString()
         val descendant = if (v is ViewGroup) firstText(v, null) else null
-        if (!SettingsLabelPolicy.needsRowLabel(
-                v.isClickable, ownText, v.contentDescription?.toString(), descendant
-            )
-        ) return
+        // 已补过名的行也要刷新（delegate 可能被官方 restore 清掉）；CD 与行内文字不同才不盖
+        val cd = v.contentDescription?.toString()
+        if (!v.isClickable || !ownText.isNullOrBlank() || descendant.isNullOrBlank()) return
+        if (!cd.isNullOrBlank() && cd != descendant.trim() &&
+            !cd.startsWith(descendant.trim())) return
         val toggle = findToggle(v)
         val clickableKids = countClickableDescendants(v)
         if (!SettingsLabelPolicy.isLeafRow(clickableKids, toggle != null)) return
@@ -656,7 +720,8 @@ object NativeSettingsA11y {
             v.isFocusable = true
         } catch (_: Throwable) {
         }
-        if (toggle != null && attached.add(v)) {
+        if (toggle != null) {
+            attached.add(v)
             v.accessibilityDelegate = object : View.AccessibilityDelegate() {
                 override fun onInitializeAccessibilityNodeInfo(
                     host: View, info: AccessibilityNodeInfo
