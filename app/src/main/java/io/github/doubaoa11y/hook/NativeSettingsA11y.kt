@@ -64,7 +64,9 @@ object NativeSettingsA11y {
     private fun on(ctx: Context?): Boolean {
         moduleOn?.let { return it }
         if (ctx != null) refreshModuleOn(ctx)
-        return moduleOn ?: false
+        // 读不到总开关时默认开（旧 fork 口径）：补标签只加语义，
+        // 失败缓存成关会让整页标签永久缺席且无从察觉（ours.1-4 嫌疑）。
+        return moduleOn ?: true
     }
 
     @Suppress("DEPRECATION")
@@ -72,10 +74,10 @@ object NativeSettingsA11y {
         moduleOn = try {
             // 与模块设置页使用同一个数据源，避免 :Setting 进程的偏好缓存过期。
             ctx.contentResolver.call(io.github.doubaoa11y.SettingsProvider.URI, "dump", null, null)
-                ?.getBoolean("moduleOn", true) ?: false
+                ?.getBoolean("moduleOn", true)
         } catch (t: Throwable) {
-            L.e("设置页读取模块总开关失败，跳过增强", t)
-            false
+            L.e("设置页读取模块总开关失败，按默认开补标签", t)
+            null
         }
     }
 
@@ -85,12 +87,25 @@ object NativeSettingsA11y {
         checkboxCls = Hooker.findClassQuiet(CHECKBOX, cl)
         checkboxListCls = Hooker.findClassQuiet(CHECKBOX_LIST, cl)
         sliderCls = Hooker.findClassQuiet(SLIDER, cl)
-        installMainPage(cl)
-        installSwitches()
-        installCheckBoxes()
-        installSliders()
-        installAssoEntries(cl)
-        installGenericSweep(cl)
+        // 1.5.13 官方设置页整树绑定（v4）在场时，开关/滑块/整行标签归官方，
+        // 我方只补官方没覆盖的自绘复选（语音页口水词等单选）与联想入口，
+        // 不再整树扫漏抢 delegate（双层打架正是 ours.3/4 无效形态）。
+        val officialSettings = Hooker.findClassQuiet(
+            "com.bytedance.android.input.fragment.settings.v4", cl
+        ) != null
+        if (officialSettings) {
+            installCheckBoxes()
+            installAssoEntries(cl)
+            installCheckListLabeling(cl)
+            L.i("官方设置页无障碍在场：只补复选缺口，不抢官方标签")
+        } else {
+            installMainPage(cl)
+            installSwitches()
+            installCheckBoxes()
+            installSliders()
+            installAssoEntries(cl)
+            installGenericSweep(cl)
+        }
         L.i("豆包设置页无障碍已装：行类 ${rowClasses.size}/3，复选框 ${checkboxCls != null}，滑块 ${sliderCls != null}")
     }
 
@@ -312,6 +327,10 @@ object NativeSettingsA11y {
                 cb.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
                 target.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
                 target.isFocusable = true
+                if (Build.VERSION.SDK_INT >= 28) {
+                    target.isScreenReaderFocusable = true
+                    cb.isScreenReaderFocusable = true
+                }
             } catch (_: Throwable) {
             }
             attachCheckDelegate(target, cb, label, radio)
@@ -628,6 +647,20 @@ object NativeSettingsA11y {
     // 语音页以下单选列表、以及其他设置页不在已知行类里的开关/可点行，
     // 靠逐个钩子漏了。进页后整树扫一遍：开关、复选、可点无名行补标签。
     // 只在 :Setting 进程、模块总开关开时跑；不改点击与保存。
+
+    /** 单选列表建行/改选后逐行补名（官方在场时也装，只碰复选行）。 */
+    private fun installCheckListLabeling(cl: ClassLoader) {
+        checkboxListCls?.let { cls ->
+            val listHook = SafeHook("NativeSettingsA11y.checkList", after = { p ->
+                val v = p.thisObject as? View ?: return@SafeHook
+                if (on(v.context)) { labelCheckList(v); v.post { labelCheckList(v) } }
+            })
+            Hooker.byName(cls, "setItems", listHook)
+            Hooker.byName(cls, "a", listHook)
+            Hooker.byName(cls, "setSelectedIndex", listHook)
+            Hooker.byName(cls, "setRecommendation", listHook)
+        }
+    }
 
     private fun installGenericSweep(cl: ClassLoader) {
         val base = Hooker.findClassQuiet(BASE_FRAGMENT, cl) ?: run {

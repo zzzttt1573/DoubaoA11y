@@ -38,7 +38,7 @@ class OfficialA11ySuppressorPolicyTest {
         val setting = OfficialA11ySuppressorPolicy.plan(OfficialA11ySuppressorPolicy.ProcessKind.SETTING)
         assertFalse(setting.keyboardHelper)
         assertFalse(setting.hoverDispatch)
-        assertTrue(setting.binding)
+        assertFalse(setting.binding) // Setting 放行官方设置页标签
         assertFalse(setting.announceAndFocus)
         assertFalse(setting.candidateSpeech)
         assertFalse(setting.helperFallback)

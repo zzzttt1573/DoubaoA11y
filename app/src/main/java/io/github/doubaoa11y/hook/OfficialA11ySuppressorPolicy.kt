@@ -23,7 +23,9 @@ object OfficialA11ySuppressorPolicy {
         else -> ProcessKind.OTHER
     }
 
-    /** 每个进程要装的压制组。Setting 进程只压 Binding：官方设置页播报/焦点模块没有等价替代，压了是净损失。 */
+    /** 每个进程要装的压制组。Setting 进程不压：1.5.13 官方设置页标签（v4 整树绑定）
+     *  是开关行唯一现成标签源，ours.1-4 压掉 Binding 后我方补名未在真机生效，
+     *  语音页开关整排无名。键盘冲突只在主进程，Setting 放行官方、我方只补复选缺口。 */
     data class Plan(
         val keyboardHelper: Boolean,
         val hoverDispatch: Boolean,
@@ -45,7 +47,7 @@ object OfficialA11ySuppressorPolicy {
         ProcessKind.SETTING -> Plan(
             keyboardHelper = false,
             hoverDispatch = false,
-            binding = true,
+            binding = false,
             announceAndFocus = false,
             candidateSpeech = false,
             helperFallback = false,
