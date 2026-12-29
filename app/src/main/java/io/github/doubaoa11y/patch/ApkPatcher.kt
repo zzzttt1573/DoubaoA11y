@@ -272,6 +272,9 @@ object ApkPatcher {
             PatchKind.EXTERNAL_INTEGRATED, PatchKind.MANAGER -> error("当前豆包由外部工具管理，无法用本机密钥覆盖安装")
             PatchKind.ORIGINAL, PatchKind.LOCAL_INTEGRATED -> Unit
         }
+        if (ConfigSpec.isOfficialA11yDoubao(st.versionCode, st.versionName)) {
+            error(ConfigSpec.officialA11yBlockMessage(st.versionCode, st.versionName))
+        }
         val baseApk = checkNotNull(st.baseApk)
         check(baseApk.isFile && baseApk.canRead()) { "无法读取豆包输入法安装包" }
 

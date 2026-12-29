@@ -21,7 +21,12 @@ object Voice {
 
     @Volatile
     private var recording = false
+    @Volatile
+    private var activeRecorder: java.lang.ref.WeakReference<AudioRecord>? = null
+    private val soundGate = VoiceStartSoundGate()
+    @Volatile
     private var stopAt = 0L
+    @Volatile
     private var sessionUntil = 0L
     private var spoken = false
     private val echoGate = VoiceEchoGate()
@@ -32,12 +37,28 @@ object Voice {
 
     fun install() {
         Hooker.byName(AudioRecord::class.java, "startRecording", SafeHook("AudioRecord.startRecording", after = { p ->
-            if (p.throwable == null && (p.thisObject as? AudioRecord)?.recordingState == AudioRecord.RECORDSTATE_RECORDING) onStart()
+            val rec = p.thisObject as? AudioRecord ?: return@SafeHook
+            if (p.throwable == null && rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) onStart(rec)
         }))
         Hooker.method(AudioRecord::class.java, "stop", arrayOf(), SafeHook("AudioRecord.stop", after = { p ->
-            if (p.throwable == null) onStop()
+            if (p.throwable == null) onStop(p.thisObject as? AudioRecord)
         }))
         InputHooks.onFinishComposing { onFinish() }
+    }
+
+    /** 豆包自绘空格 100ms 预录音阶段（KEY_START_RECORD=32）：先挂起语音提示音，等真正进 ASR 再播 */
+    fun notePreRecord() {
+        synchronized(soundGate) {
+            soundGate.notePreRecord(SystemClock.uptimeMillis())
+        }
+    }
+
+    /** 豆包空格长按真正进入语音识别（StartAsrOnSpaceLPress 未被拦截）：补播此前挂起的语音开始提示音 */
+    fun onSpaceAsrEntered() {
+        val playNow = synchronized(soundGate) {
+            soundGate.onSpaceAsrEntered(recording)
+        }
+        if (playNow) Sound.play("voice")
     }
 
     // 说完再上屏
@@ -146,6 +167,7 @@ object Voice {
 
     /** 松手撤回输入：留着的中间结果丢掉，不写进编辑框 */
     fun discard() {
+        synchronized(soundGate) { soundGate.onStopOrDiscard() }
         if (held != null) L.i("撤回输入，丢掉「$held」")
         held = null
         confirmedWritten = ""
@@ -231,9 +253,13 @@ object Voice {
         if (expectedFinalCommit == text) expectedFinalCommit = null
     }
 
-    private fun onStart() {
-        if (recording) return
-        Sound.play("voice")
+    private fun onStart(rec: AudioRecord) {
+        if (recording && activeRecorder?.get() === rec) return
+        activeRecorder = java.lang.ref.WeakReference(rec)
+        val playSound = synchronized(soundGate) {
+            soundGate.onRecordStart(SystemClock.uptimeMillis())
+        }
+        if (playSound) Sound.play("voice")
         recording = true
         synchronized(echoGate) {
             main.removeCallbacksAndMessages(token)
@@ -250,7 +276,8 @@ object Voice {
         end("新一次语音")
         held = null
         // 翻译模式下豆包靠组字区域把原文换成译文：原文先拦下，等豆包清空组字时丢掉，让译文写进去
-        val translating = KeyboardViewHooks.translateShown || translateViewShown()
+        val translating = KeyboardViewHooks.translateShown ||
+            (Looper.myLooper() == Looper.getMainLooper() && translateViewShown())
         translateMode = translating
         if (Config.b("voiceBuffer") && A11yState.recording) {
             buffering = true
@@ -259,7 +286,7 @@ object Voice {
         }
         spoken = false
         sessionUntil = Long.MAX_VALUE
-        L.i("语音：开始录音")
+        L.i("语音：开始录音（${if (playSound) "已播提示音" else "预录音等待进ASR"}）")
     }
 
     private fun translateViewShown(): Boolean = try {
@@ -271,7 +298,14 @@ object Voice {
         false
     }
 
-    private fun onStop() {
+    private fun onStop(rec: AudioRecord?) {
+        val cur = activeRecorder?.get()
+        if (rec != null && cur != null && cur !== rec) {
+            L.i("语音：忽略旧录音实例的 stop 回调")
+            return
+        }
+        activeRecorder = null
+        synchronized(soundGate) { soundGate.onStopOrDiscard() }
         val generation = echoToken
         if (!recording) return
         recording = false

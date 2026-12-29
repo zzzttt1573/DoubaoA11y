@@ -1885,58 +1885,103 @@ object EditActions {
         if (t.isEmpty()) Speaker.speak("选中的是空白") else Speaker.speak("${t}，已选中")
     }
 
-    private fun sendCtrlZ(ic: InputConnection) {
-        try {
-            val t = SystemClock.uptimeMillis()
-            val meta = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
-            ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_Z, 0, meta))
-            ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_Z, 0, meta))
-        } catch (t: Throwable) {
-            L.hookError("EditActions.undoCtrlZ", t)
-        }
+    private fun sendCtrlZ(ic: InputConnection): Boolean = try {
+        val t = SystemClock.uptimeMillis()
+        val meta = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+        val downOk = ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_Z, 0, meta))
+        val upOk = ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_Z, 0, meta))
+        downOk || upOk
+    } catch (t: Throwable) {
+        L.hookError("EditActions.undoCtrlZ", t)
+        false
     }
 
-    /** 撤销上一次编辑：优先执行系统 undo，未生效或不支持时自动发送 Ctrl+Z 快捷键兜底 */
+    /** 撤销上一次编辑：优先执行系统 undo，仅在完整核验确无变化后才补发 Ctrl+Z，避免异步慢框双重撤销 */
     fun undo() {
         val ic = ic() ?: return
-        val before = snapshot(ic)?.text
+        ownFeedback = true
+        // 先落盘可能尚未写入的语音缓冲并结束组字，避免撤销误作用于旧正文后再把语音缓冲写回
+        Voice.onManualInput()
+        try { ic.finishComposingText() } catch (_: Throwable) {}
+        Candidates.onCursorMove()
+        val beforeSnap = snapshot(ic)
+        val before = beforeSnap?.text
+        val beforeComplete = beforeSnap?.complete == true
         val ctxOk = try {
             ic.performContextMenuAction(android.R.id.undo)
         } catch (t: Throwable) {
             L.hookError("EditActions.undo", t)
             false
         }
+        var ctrlZSent = false
         if (!ctxOk) {
-            sendCtrlZ(ic)
+            ctrlZSent = sendCtrlZ(ic)
         }
         clearSelectionState("撤销")
         val generation = selectionGeneration
+
+        fun finishOutcome(outcome: UndoVerifyPolicy.Outcome) {
+            when (outcome) {
+                UndoVerifyPolicy.Outcome.UNDONE -> {
+                    Sound.play("gesture")
+                    Speaker.speak("已撤销")
+                    EditOptions.invalidate()
+                }
+                UndoVerifyPolicy.Outcome.NO_EFFECT -> {
+                    Sound.play("boundary")
+                    Speaker.speak("没有可撤销的内容")
+                }
+                UndoVerifyPolicy.Outcome.UNSUPPORTED -> {
+                    Sound.play("boundary")
+                    Speaker.speak("这个输入框不支持撤销")
+                }
+            }
+        }
+
+        fun evaluateFinal(afterFallback: Boolean) {
+            val after = snapshot(ic)?.text
+            val changed = before != null && after != null && after != before
+            if (changed) {
+                finishOutcome(UndoVerifyPolicy.Outcome.UNDONE)
+                return
+            }
+            if (!afterFallback && UndoVerifyPolicy.shouldFallbackCtrlZ(
+                    ctxOk = ctxOk,
+                    beforePresent = before != null,
+                    beforeComplete = beforeComplete,
+                    afterPresent = after != null,
+                    changed = false,
+                )
+            ) {
+                // 部分编辑框 performContextMenuAction(undo) 返回 true 但未实际改动文本，完整等待后补发一次 Ctrl+Z
+                ctrlZSent = sendCtrlZ(ic)
+                postEdit(ic, generation, 100) { evaluateFinal(afterFallback = true) }
+                return
+            }
+            finishOutcome(
+                UndoVerifyPolicy.decide(
+                    ctxOk = ctxOk,
+                    ctrlZSent = ctrlZSent,
+                    beforePresent = before != null,
+                    beforeComplete = beforeComplete,
+                    afterPresent = after != null,
+                    changed = false,
+                )
+            )
+        }
+
         postEdit(ic, generation, 70) {
             val after = snapshot(ic)?.text
             val changed = before != null && after != null && after != before
             if (changed) {
-                Speaker.speak("已撤销")
-                EditOptions.invalidate()
+                finishOutcome(UndoVerifyPolicy.Outcome.UNDONE)
                 return@postEdit
             }
-            if (ctxOk && before != null) {
-                // 部分编辑框 performContextMenuAction(undo) 返回 true 但未实际改动文本，补发一次 Ctrl+Z
-                sendCtrlZ(ic)
-                postEdit(ic, generation, 70) {
-                    val after2 = snapshot(ic)?.text
-                    val changed2 = after2 != null && after2 != before
-                    if (changed2) {
-                        Speaker.speak("已撤销")
-                        EditOptions.invalidate()
-                    } else {
-                        Speaker.speak("没有可撤销的内容")
-                    }
-                }
-            } else if (ctxOk || before == null) {
-                Speaker.speak("已撤销")
-                EditOptions.invalidate()
+            if (before != null && beforeComplete && after != null) {
+                // 慢速/异步编辑框（WebView、富文本、Flutter）可能超过 70ms 才回写，额外观察 110ms 再决定是否补发 Ctrl+Z
+                postEdit(ic, generation, 110) { evaluateFinal(afterFallback = false) }
             } else {
-                Speaker.speak("这个输入框不支持撤销")
+                evaluateFinal(afterFallback = false)
             }
         }
     }

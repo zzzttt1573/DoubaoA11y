@@ -24,10 +24,10 @@ object VirtualKeys {
     private const val HOST = View.NO_ID
     private const val KEY_CLASS = "android.inputmethodservice.Keyboard\$Key"
 
-    /** 原生层的长按延时（KeyboardView 内部 Handler） */
+    /** 原生层的长按延时（KeyboardView 内部 Handler，删除/回车等键） */
     private const val NATIVE_LONG_PRESS_MS = 500L
-    /** 手写键盘 Java 空格按钮（SpaceButtonKeyComponent）的原生语音长按延时 */
-    private const val HW_SPACE_LONG_PRESS_MS = 175L
+    /** 豆包空格键（自绘 ButtonSpace 与手写 SpaceButtonKeyComponent）的原生语音长按延时 */
+    private const val SPACE_LONG_PRESS_MS = 175L
 
     private val main = Handler(Looper.getMainLooper())
     private val providers = WeakHashMap<View, Provider>()
@@ -390,13 +390,18 @@ object VirtualKeys {
 
     private fun holdLabel(k: Key?): String = k?.speakable() ?: "空格"
 
-    private fun holdContains(v: View, k: Key?, rx: Float, ry: Float): Boolean {
+    private fun holdContains(v: View, k: Key?, rx: Float, ry: Float, padDp: Float = 0f): Boolean {
         val vl = IntArray(2)
         v.getLocationOnScreen(vl)
+        val pad = if (padDp > 0f) (padDp * v.resources.displayMetrics.density).toInt() else 0
         val lx = (rx - vl[0]).toInt()
         val ly = (ry - vl[1]).toInt()
-        return if (k != null) k.rect.contains(lx, ly)
-        else lx >= 0 && ly >= 0 && lx < v.width && ly < v.height
+        return if (k != null) {
+            lx >= k.rect.left - pad && lx < k.rect.right + pad &&
+                ly >= k.rect.top - pad && ly < k.rect.bottom + pad
+        } else {
+            lx >= -pad && ly >= -pad && lx < v.width + pad && ly < v.height + pad
+        }
     }
 
     private val REPEAT_SILENT_KEYS = setOf("删除", "向后删除", "左移", "右移", "上移", "下移")
@@ -499,9 +504,10 @@ object VirtualKeys {
             return true
         }
         if (holdIsVoice && !voiceShown(v)) {
-            if (!holdContains(v, k, rx, ry)) {
-                // 语音还没开始就离开了空格：取消，继续正常浏览
+            if (!holdContains(v, k, rx, ry, padDp = FALLBACK_RADIUS_DP)) {
+                // 语音还没开始就离开了空格（超出 16dp 容差）：取消并清掉 current，避免回 explore() 因 same(current) 静默卡在空格上
                 cancelHold()
+                current = null
                 return if (explorer) explore(root, ev, rx, ry) else false
             }
             return true
@@ -1237,13 +1243,15 @@ object VirtualKeys {
         if (k.mainName() == "空格" && (Candidates.composing || Candidates.singleMode)) return
         if (k.mainName() == "删除" && (Candidates.isAssociative || MicrosoftShuangpin.hasPendingZeroO())) return
         if (Candidates.navName(k, KeyboardViewHooks.tableOf(v)?.keys().orEmpty()) != null) return
+        val isSpace = k.mainName() == "空格"
+        val nativeDelay = if (isSpace) SPACE_LONG_PRESS_MS else NATIVE_LONG_PRESS_MS
         val r = Runnable {
             holdRunnable = null
             try {
                 holding = k
                 holdView = v
-                holdIsVoice = k.mainName() == "空格"
-                holdNativeDelayMs = NATIVE_LONG_PRESS_MS
+                holdIsVoice = isSpace
+                holdNativeDelayMs = nativeDelay
                 if (holdIsVoice) spaceCancelUntil = 0L
                 voiceZone = ""
                 holdDownTime = SystemClock.uptimeMillis()
@@ -1251,14 +1259,14 @@ object VirtualKeys {
                 v.getLocationOnScreen(vl)
                 lastRawX = vl[0] + k.rect.exactCenterX()
                 lastRawY = vl[1] + k.rect.exactCenterY()
-                L.i("停留按下「${k.speakable()}」，${NATIVE_LONG_PRESS_MS} 毫秒后原生长按")
+                L.i("停留按下「${k.speakable()}」，$nativeDelay 毫秒后原生长按")
                 inject(v, holdDownTime, MotionEvent.ACTION_DOWN, lastRawX, lastRawY)
             } catch (t: Throwable) {
                 L.hookError("VirtualKeys.hold", t)
             }
         }
         holdRunnable = r
-        main.postDelayed(r, (total - NATIVE_LONG_PRESS_MS).coerceAtLeast(0))
+        main.postDelayed(r, (total - nativeDelay).coerceAtLeast(0))
     }
 
     /** 手写键盘 Java 空格按钮停留长按：按豆包原生 175ms 触发语音 */
@@ -1273,7 +1281,7 @@ object VirtualKeys {
                 holding = null
                 holdView = v
                 holdIsVoice = true
-                holdNativeDelayMs = HW_SPACE_LONG_PRESS_MS
+                holdNativeDelayMs = SPACE_LONG_PRESS_MS
                 spaceCancelUntil = 0L
                 voiceZone = ""
                 holdDownTime = SystemClock.uptimeMillis()
@@ -1281,14 +1289,14 @@ object VirtualKeys {
                 v.getLocationOnScreen(vl)
                 lastRawX = vl[0] + v.width / 2f
                 lastRawY = vl[1] + v.height / 2f
-                L.i("停留按下手写「空格」，${HW_SPACE_LONG_PRESS_MS} 毫秒后原生长按")
+                L.i("停留按下手写「空格」，${SPACE_LONG_PRESS_MS} 毫秒后原生长按")
                 inject(v, holdDownTime, MotionEvent.ACTION_DOWN, lastRawX, lastRawY)
             } catch (t: Throwable) {
                 L.hookError("VirtualKeys.holdJavaSpace", t)
             }
         }
         holdRunnable = r
-        main.postDelayed(r, (total - HW_SPACE_LONG_PRESS_MS).coerceAtLeast(0))
+        main.postDelayed(r, (total - SPACE_LONG_PRESS_MS).coerceAtLeast(0))
     }
 
     private fun cancelHold() {
@@ -1326,6 +1334,7 @@ object VirtualKeys {
                 }
             }, 120)
             adoptVoiceLater(v, k, down, nativeDelay)
+            FullscreenMode.onCandidateStateChanged("空格语音取消")
             return
         }
         // 手指滑到别的键上：取消，不输入
@@ -1339,6 +1348,20 @@ object VirtualKeys {
             L.hookError("VirtualKeys.stopCancelledSpaceAsr.discard", t)
         }
         val c = JniHooks.jniClass ?: return
+        val fn = de.robv.android.xposed.XposedHelpers.findMethodExactIfExists(
+            c, "DoFunctionKey", Int::class.javaPrimitiveType!!
+        )
+        // 豆包 100~175ms 预录音阶段尚未进入 ASR（inAsr==false），AsrStopCommand 会提前返回，
+        // 必须先调 KEY_STOP_RECORD(33) 中断 AudioRecord 预录音线程，防止占麦泄漏与下次 worker_stopping。
+        val stopRecordKey = JniHooks.keyStopRecord
+        if (fn != null && stopRecordKey != null) {
+            try {
+                fn.invoke(null, stopRecordKey)
+                L.i("取消空格长按语音：调用 DoFunctionKey($stopRecordKey) 停预录音（$why）")
+            } catch (t: Throwable) {
+                L.hookError("VirtualKeys.stopCancelledSpaceAsr.stopRecord", t)
+            }
+        }
         try {
             val stop = de.robv.android.xposed.XposedHelpers.findMethodExactIfExists(
                 c, "AsrStopCommand", Boolean::class.javaPrimitiveType!!, String::class.java
@@ -1348,9 +1371,6 @@ object VirtualKeys {
                 L.i("取消空格长按语音：调用 AsrStopCommand(true, cancel)（$why）")
                 return
             }
-            val fn = de.robv.android.xposed.XposedHelpers.findMethodExactIfExists(
-                c, "DoFunctionKey", Int::class.javaPrimitiveType!!
-            )
             if (fn != null) {
                 L.w("取消空格长按语音：AsrStopCommand 未找到，降级调用 DoFunctionKey(7)（$why）")
                 fn.invoke(null, 7)
@@ -1383,22 +1403,26 @@ object VirtualKeys {
     }
 
     private fun release(v: View, k: Key?, action: Int, rawX: Float, rawY: Float) {
+        val wasVoice = holdIsVoice
+        if (wasVoice && action == MotionEvent.ACTION_UP) {
+            checkVoiceZone(v)
+        }
         holding = null
         holdView = null
         lastHoldEnd = SystemClock.uptimeMillis()
         // 删除松开在键中心；语音松开在手指位置（左上撤回、右上发送）
         var x = rawX
         var y = rawY
-        if (!holdIsVoice && action == MotionEvent.ACTION_UP && k != null) {
+        if (!wasVoice && action == MotionEvent.ACTION_UP && k != null) {
             val vl = IntArray(2)
             v.getLocationOnScreen(vl)
             x = vl[0] + k.rect.exactCenterX()
             y = vl[1] + k.rect.exactCenterY()
         }
-        L.i("${if (action == MotionEvent.ACTION_UP) "松开" else "取消"}「${holdLabel(k)}」，按住 ${SystemClock.uptimeMillis() - holdDownTime} 毫秒${if (holdIsVoice) "，区域=$voiceZone" else ""}")
-        val cancelVoice = holdIsVoice && action == MotionEvent.ACTION_UP && isVoiceCancelZone(voiceZone)
+        L.i("${if (action == MotionEvent.ACTION_UP) "松开" else "取消"}「${holdLabel(k)}」，按住 ${SystemClock.uptimeMillis() - holdDownTime} 毫秒${if (wasVoice) "，区域=$voiceZone" else ""}")
+        val cancelVoice = wasVoice && action == MotionEvent.ACTION_UP && isVoiceCancelZone(voiceZone)
         // 按住删除连续删完松手：多选里这一串删除已经把选中的文本删掉了，退出选择态
-        if (!holdIsVoice && k?.mainName() == "删除" && action == MotionEvent.ACTION_UP) {
+        if (!wasVoice && k?.mainName() == "删除" && action == MotionEvent.ACTION_UP) {
             EditActions.onKeyDelete()
         }
         inject(v, holdDownTime, action, x, y)
@@ -1408,6 +1432,7 @@ object VirtualKeys {
         } catch (t: Throwable) {
             L.hookError("Voice.discard", t)
         }
+        if (wasVoice) FullscreenMode.onCandidateStateChanged("语音结束")
     }
 
     internal fun resolveAsrLongPressView(v: View?): View? {
@@ -1632,7 +1657,8 @@ object VirtualKeys {
             downRoot = root
             val rx = ev.x + loc[0]
             val ry = ev.y + loc[1]
-            val t = targetAt(root, rx, ry)
+            val hit = targetAt(root, rx, ry)
+            val t = hit ?: if (missedAll) fallbackTarget(root, rx, ry) else null
             downInScroller = if (inHandwrite) inHorizontalScroller(root, rx, ry) else false
             if (inHandwrite && !downInScroller) {
                 Candidates.markHandwriting()
@@ -2125,7 +2151,7 @@ object VirtualKeys {
             holding = k
             holdView = v
             holdIsVoice = true
-            holdNativeDelayMs = NATIVE_LONG_PRESS_MS
+            holdNativeDelayMs = SPACE_LONG_PRESS_MS
             spaceCancelUntil = 0L
             voiceZone = ""
             holdDownTime = SystemClock.uptimeMillis()
@@ -2144,7 +2170,7 @@ object VirtualKeys {
         holding = null
         holdView = javaSpace
         holdIsVoice = true
-        holdNativeDelayMs = HW_SPACE_LONG_PRESS_MS
+        holdNativeDelayMs = SPACE_LONG_PRESS_MS
         spaceCancelUntil = 0L
         voiceZone = ""
         holdDownTime = SystemClock.uptimeMillis()

@@ -9,10 +9,17 @@ package io.github.doubaoa11y
  */
 object ConfigSpec {
     /** 模块自己的版本（build.gradle.kts 从这里读） */
-    const val MODULE_VERSION_CODE = 62
-    const val MODULE_VERSION_NAME = "3.3.5"
+    const val MODULE_VERSION_CODE = 63
+    const val MODULE_VERSION_NAME = "3.4.0"
 
     const val TARGET_PACKAGE = "com.bytedance.android.doubaoime"
+    const val QQ_GROUP_NAME = "乐天的居家小屋"
+    const val QQ_GROUP = "1135031490"
+
+    /** 豆包官方自 1.5.13 起已内置无障碍适配，大于等于该版本禁止使用本模块 */
+    const val MIN_OFFICIAL_A11Y_VERSION_NAME = "1.5.13"
+    const val MIN_OFFICIAL_A11Y_VERSION_CODE = 100513000L
+
     /** 已适配的豆包版本：版本号 -> 版本名 */
     val SUPPORTED_VERSIONS = mapOf(
         100504010L to "1.5.4",
@@ -26,9 +33,42 @@ object ConfigSpec {
     )
     val SUPPORTED_NAMES: String get() = SUPPORTED_VERSIONS.values.distinct().joinToString("、")
 
+    @JvmStatic
+    fun isOfficialA11yDoubao(versionCode: Long, versionName: String? = null): Boolean {
+        if (versionCode >= MIN_OFFICIAL_A11Y_VERSION_CODE) return true
+        val parts = parseVersionTriple(versionName) ?: return false
+        val (major, minor, patch) = parts
+        return major > 1 || (major == 1 && (minor > 5 || (minor == 5 && patch >= 13)))
+    }
+
+    private fun parseVersionTriple(versionName: String?): Triple<Int, Int, Int>? {
+        val raw = versionName?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        val core = raw.substringBefore('-').substringBefore('_').substringBefore(' ')
+        val segs = core.split('.')
+        if (segs.size < 2) return null
+        val major = segs[0].toIntOrNull() ?: return null
+        val minor = segs[1].toIntOrNull() ?: return null
+        val patch = segs.getOrNull(2)?.toIntOrNull() ?: 0
+        return Triple(major, minor, patch)
+    }
+
+    @JvmStatic
+    fun officialA11yBlockMessage(versionCode: Long, versionName: String? = null): String {
+        val ver = versionName?.trim().orEmpty().ifEmpty {
+            if (versionCode > 0L) versionCode.toString() else "未知版本"
+        }
+        return "当前安装的豆包输入法版本为：$ver，该版本豆包输入法官方已经内置了无障碍，本模块无法使用。\n" +
+            "如需使用本模块，请安装小于${MIN_OFFICIAL_A11Y_VERSION_NAME}版本的豆包输入法。可前往本模块交流群下载。\n" +
+            "$QQ_GROUP_NAME $QQ_GROUP"
+    }
+
+    @JvmStatic
     fun isSupportedDoubao(versionCode: Long, versionName: String? = null): Boolean =
-        versionCode in SUPPORTED_VERSIONS ||
-            (!versionName.isNullOrBlank() && versionName.trim() in SUPPORTED_VERSIONS.values)
+        !isOfficialA11yDoubao(versionCode, versionName) && (
+            versionCode in SUPPORTED_VERSIONS ||
+                (!versionName.isNullOrBlank() && versionName.trim() in SUPPORTED_VERSIONS.values)
+            )
 
     /**
      * 设置页给豆包进程读配置的 ContentProvider authority。

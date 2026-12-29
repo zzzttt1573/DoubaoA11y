@@ -22,8 +22,17 @@ object A11yState {
     private var am: AccessibilityManager? = null
     private val listeners = mutableListOf<(Boolean) -> Unit>()
 
+    /** 宿主豆包版本 >= 1.5.13（官方已内置无障碍）时的兜底熔断开关 */
+    @Volatile
+    var blockedByOfficialA11y = false
+        private set
+
+    fun blockForOfficialA11y() {
+        blockedByOfficialA11y = true
+    }
+
     /** 首页的模块总开关 */
-    val moduleOn: Boolean get() = Config.b("moduleOn")
+    val moduleOn: Boolean get() = !blockedByOfficialA11y && Config.b("moduleOn")
 
     val active: Boolean get() = moduleOn && (sysActive || Config.b("forceEnable"))
 

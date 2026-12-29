@@ -31,6 +31,7 @@ object ServiceHooks {
         }))
         Hooker.method(c, "onStartInputView", arrayOf(EditorInfo::class.java, Boolean::class.javaPrimitiveType!!),
             SafeHook("onStartInputView", after = { p ->
+                if (A11yState.blockedByOfficialA11y) return@SafeHook
                 if (ViewA11yHooks.service !== p.thisObject) return@SafeHook
                 ensureCommandReceiver(p.thisObject as Context)
                 cancelHide("onStartInputView")
@@ -264,12 +265,23 @@ object ServiceHooks {
     private fun init(service: Context) {
         val ctx = service.applicationContext ?: service
         appContext = ctx
-        ensureCommandReceiver(ctx)
-        if (initialized) return
-        guarded("豆包版本") {
-            @Suppress("DEPRECATION")
-            hostVersion = ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionCode.toLong()
+        if (initialized) {
+            if (!A11yState.blockedByOfficialA11y) ensureCommandReceiver(ctx)
+            return
         }
+        var hostVersionName = ""
+        guarded("豆包版本") {
+            val pi = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+            hostVersion = if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
+            hostVersionName = pi.versionName ?: ""
+        }
+        if (ConfigSpec.isOfficialA11yDoubao(hostVersion, hostVersionName)) {
+            A11yState.blockForOfficialA11y()
+            initialized = true
+            L.w("ServiceHooks.init 兜底拦截：豆包版本 ${hostVersionName.ifEmpty { hostVersion.toString() }}（$hostVersion）官方已内置无障碍，模块已熔断停用")
+            return
+        }
+        ensureCommandReceiver(ctx)
         guarded("Config.load") { Config.load(ctx) }
         guarded("Config.pull") { Config.pull(ctx) }
         guarded("LogStore.init") { LogStore.init(ctx) }

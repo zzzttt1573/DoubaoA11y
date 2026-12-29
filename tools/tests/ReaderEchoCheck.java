@@ -10,8 +10,10 @@ import io.github.doubaoa11y.hook.SelectionOverrideTiming;
 import io.github.doubaoa11y.hook.SelectionSpeechGate;
 import io.github.doubaoa11y.hook.ToolbarTooltipPolicy;
 import io.github.doubaoa11y.hook.TwoFingerTapPolicy;
+import io.github.doubaoa11y.hook.UndoVerifyPolicy;
 import io.github.doubaoa11y.hook.VoiceEchoGate;
 import io.github.doubaoa11y.hook.VoiceSendPolicy;
+import io.github.doubaoa11y.hook.VoiceStartSoundGate;
 
 /** 只测试内存中的真实策略类，不连接设备、不读写用户配置或输入。 */
 public final class ReaderEchoCheck {
@@ -295,6 +297,38 @@ public final class ReaderEchoCheck {
         check(ToolbarTooltipPolicy.INSTANCE.isVoiceTooltipSource("ASR_HEADSET_MIC_GUIDE"));
         check(ToolbarTooltipPolicy.INSTANCE.isVoiceTooltipSource("VOICE_INPUT_TIP"));
         check(ToolbarTooltipPolicy.INSTANCE.isVoiceTooltipSource("SPEECH_GUIDE"));
+
+        // UndoVerifyPolicy：防超长截断/空快照误补发双重 Ctrl+Z，防不可读失败误报已撤销
+        check(UndoVerifyPolicy.INSTANCE.shouldFallbackCtrlZ(true, true, true, true, false));
+        check(!UndoVerifyPolicy.INSTANCE.shouldFallbackCtrlZ(true, true, false, true, false)); // 截断快照禁止二次 Ctrl+Z
+        check(!UndoVerifyPolicy.INSTANCE.shouldFallbackCtrlZ(true, true, true, false, false)); // after==null 禁止二次 Ctrl+Z
+        check(!UndoVerifyPolicy.INSTANCE.shouldFallbackCtrlZ(true, true, true, true, true));   // 已变化不补发
+        check(!UndoVerifyPolicy.INSTANCE.shouldFallbackCtrlZ(false, true, true, true, false)); // ctxOk==false 已发过一次
+        check(UndoVerifyPolicy.INSTANCE.decide(true, false, true, true, true, true) == UndoVerifyPolicy.Outcome.UNDONE);
+        check(UndoVerifyPolicy.INSTANCE.decide(true, true, true, true, true, false) == UndoVerifyPolicy.Outcome.NO_EFFECT);
+        check(UndoVerifyPolicy.INSTANCE.decide(false, true, true, true, true, false) == UndoVerifyPolicy.Outcome.UNSUPPORTED);
+        check(UndoVerifyPolicy.INSTANCE.decide(false, false, false, false, false, false) == UndoVerifyPolicy.Outcome.UNSUPPORTED);
+        check(UndoVerifyPolicy.INSTANCE.decide(false, true, false, false, false, false) == UndoVerifyPolicy.Outcome.UNDONE);
+        check(UndoVerifyPolicy.INSTANCE.decide(true, false, true, false, true, false) == UndoVerifyPolicy.Outcome.UNDONE);
+
+        // VoiceStartSoundGate：100ms 预录音挂起提示音、真正进 ASR 再播，取消时不产生幽灵提示音
+        VoiceStartSoundGate sg = new VoiceStartSoundGate();
+        check(sg.onRecordStart(1000L)); // 直接点麦克风：立即播音
+        check(!sg.onSpaceAsrEntered(true)); // 已播过不重复播
+        sg.onStopOrDiscard();
+        sg.notePreRecord(2000L, 450L);
+        check(!sg.onRecordStart(2020L)); // 100ms 预录音阶段：先不播音
+        check(sg.onSpaceAsrEntered(true)); // 175ms 真正进 ASR：补播一次
+        check(!sg.onSpaceAsrEntered(true)); // 不重复播
+        sg.onStopOrDiscard();
+        sg.notePreRecord(3000L, 450L);
+        check(!sg.onRecordStart(3020L)); // 预录音挂起
+        sg.onStopOrDiscard();            // 中途取消
+        check(!sg.onSpaceAsrEntered(false)); // 绝不产生幽灵提示音
+        // 慢设备：StartAsrOnSpaceLPress 先到，AudioRecord 后完成启动
+        sg.notePreRecord(4000L, 450L);
+        check(!sg.onSpaceAsrEntered(false)); // 尚未录到时不提前播
+        check(sg.onRecordStart(4090L));      // 录音启动即播一次
 
         System.out.println("PASS " + count + " reader echo/candidate policy checks; no device or user data accessed");
     }

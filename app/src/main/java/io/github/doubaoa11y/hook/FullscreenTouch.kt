@@ -124,6 +124,11 @@ object FullscreenTouch {
         // ---- 键盘区 ----
         if (Config.typeMode == ConfigSpec.TYPE_DOUBLE_TAP) return false
         if (ev.pointerCount >= 2 || twoDown) {
+            if (!twoDown && VirtualKeys.voiceHeld()) {
+                // 正在按住空格语音输入：忽略掌缘/第二指误触，不切入双指手势以免发出 ACTION_CANCEL 掐断语音
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) region = NONE
+                return true
+            }
             if (!twoDown && Candidates.hasCandidates()) {
                 // 有候选词时禁止键盘区触发双指手势，防止快打重叠误触
                 cancelTwoTap()

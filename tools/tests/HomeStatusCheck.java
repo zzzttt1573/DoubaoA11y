@@ -95,8 +95,44 @@ class HomeStatusCheck {
                 "stale repair after install");
         check(wizard(PatchKind.EXTERNAL_INTEGRATED, true, true, true) == PatchWizardPolicy.Stage.OTHER_PATCHED_UNINSTALL,
                 "external package offered local update");
+        checkOfficialA11yBlock();
         checkProbeOrder();
         System.out.println("PASS HomeStatusCheck");
+    }
+
+    private static void checkOfficialA11yBlock() {
+        check(!ConfigSpec.isOfficialA11yDoubao(100511012L, "1.5.11"), "1.5.11 should be allowed");
+        check(!ConfigSpec.isOfficialA11yDoubao(100512010L, "1.5.12"), "1.5.12 should be allowed");
+        check(!ConfigSpec.isOfficialA11yDoubao(100512999L, "1.5.12.9"), "1.5.12.9 should be allowed");
+        check(ConfigSpec.isOfficialA11yDoubao(100513000L, "1.5.13"), "1.5.13 must be blocked");
+        check(ConfigSpec.isOfficialA11yDoubao(10L, "1.5.13"), "versionName 1.5.13 must be blocked");
+        check(ConfigSpec.isOfficialA11yDoubao(10L, "1.5.13.1"), "1.5.13.1 must be blocked");
+        check(ConfigSpec.isOfficialA11yDoubao(10L, "1.5.13-beta1"), "1.5.13-beta1 must be blocked");
+        check(ConfigSpec.isOfficialA11yDoubao(10L, "1.5.14"), "1.5.14 must be blocked");
+        check(ConfigSpec.isOfficialA11yDoubao(10L, "1.6.0"), "1.6.0 must be blocked");
+        check(ConfigSpec.isOfficialA11yDoubao(10L, "2.0"), "2.0 must be blocked");
+        check(ConfigSpec.isOfficialA11yDoubao(100513012L, ""), "versionCode >= 100513000 must be blocked");
+        check(!ConfigSpec.isSupportedDoubao(100513000L, "1.5.13"), "1.5.13 must not be marked supported");
+
+        for (PatchKind kind : new PatchKind[]{
+                PatchKind.ORIGINAL, PatchKind.MANAGER, PatchKind.LOCAL_INTEGRATED, PatchKind.EXTERNAL_INTEGRATED
+        }) {
+            DoubaoStatus blockedDisk = new DoubaoStatus(kind, 100513012L, "1.5.13", false, null,
+                    Collections.emptyList(), -1, false, "apk-1513", kind == PatchKind.LOCAL_INTEGRATED, "");
+            Decision d = HomeStatusPolicy.INSTANCE.decide(blockedDisk, NO_REPLY, true);
+            expect(d, Action.COPY_QQ,
+                    "当前安装的豆包输入法版本为：1.5.13",
+                    "官方已经内置了无障碍，本模块无法使用",
+                    "请安装小于1.5.13版本的豆包输入法",
+                    "可前往本模块交流群下载",
+                    "乐天的居家小屋 1135031490");
+            check(d.getOfficialA11yBlocked() && d.getConclusive(), "official a11y block flag missing: " + d);
+
+            PatchWizardPolicy.Decision wd = PatchWizardPolicy.decide(new PatchWizardPolicy.Input(
+                    true, kind, false, true, true, true, false, true));
+            check(wd.getStage() == PatchWizardPolicy.Stage.OFFICIAL_A11Y_BLOCKED, "wizard did not block 1.5.13: " + wd);
+            check(wd.getShouldClearStalePrepared(), "wizard should clear stale prepared on 1.5.13");
+        }
     }
 
     private static void checkProbeOrder() {

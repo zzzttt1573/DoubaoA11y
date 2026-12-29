@@ -62,7 +62,7 @@ class SettingsActivity : Activity() {
         internal const val STALE_RUNTIME_SOURCE = "staleRuntimeSource"
 
         const val AUTHOR = "乐天知命故不忧"
-        const val QQ_GROUP = "1135031490"
+        const val QQ_GROUP = ConfigSpec.QQ_GROUP
         const val GITHUB = "https://github.com/zzzttt1573/DoubaoA11y"
 
         /** 设置页自己保存的自定义解释词（和广播里的格式一样） */
@@ -376,6 +376,7 @@ class SettingsActivity : Activity() {
         else showFix(action.label) { performStatusAction(decision) }
         val runtime = receipt.forPolicy()
         val normalRunning = runtime.kind == HomeStatusPolicy.ReceiptKind.SUCCESS &&
+            !decision.officialA11yBlocked &&
             decision.warning == null && decision.action == null &&
             runtime.version == ConfigSpec.MODULE_VERSION_CODE &&
             (runtime.active == true || !prefs.getBoolean("moduleOn", true))
@@ -409,7 +410,11 @@ class SettingsActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(pad * 2, pad * 3, pad * 2, pad * 2)
         }
-        val titleText = if (decision.warning != null) "模块版本不一致" else "模块尚未正常运行"
+        val titleText = when {
+            decision.officialA11yBlocked -> "当前豆包版本无法使用本模块"
+            decision.warning != null -> "模块版本不一致"
+            else -> "模块尚未正常运行"
+        }
         box.addView(TextView(this).apply {
             text = titleText
             textSize = 22f
@@ -427,9 +432,13 @@ class SettingsActivity : Activity() {
         val action = decision.action
         if (action != null) {
             box.addView(button(action.label) {
-                dismissedAbnormalText = decision.text
-                dismissStatusDialog()
-                performStatusAction(decision)
+                if (action == HomeStatusPolicy.Action.COPY_QQ) {
+                    copyQqGroup()
+                } else {
+                    dismissedAbnormalText = decision.text
+                    dismissStatusDialog()
+                    performStatusAction(decision)
+                }
             })
         }
         if (action == null || action != HomeStatusPolicy.Action.RETRY) {
@@ -467,8 +476,19 @@ class SettingsActivity : Activity() {
                     .putExtra(STALE_RUNTIME_SOURCE, decision.staleRuntimeSource))
             HomeStatusPolicy.Action.FORCE_STOP -> Updater.openDoubaoInfo(this)
             HomeStatusPolicy.Action.ACCESSIBILITY -> runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+            HomeStatusPolicy.Action.COPY_QQ -> copyQqGroup()
             HomeStatusPolicy.Action.RETRY -> send(ConfigSpec.CMD_STATUS)
             null -> Unit
+        }
+    }
+
+    internal fun copyQqGroup() {
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("QQ群号", QQ_GROUP))
+            toast("已复制QQ群号 $QQ_GROUP")
+        } catch (_: Throwable) {
+            toast("QQ群号：$QQ_GROUP")
         }
     }
 

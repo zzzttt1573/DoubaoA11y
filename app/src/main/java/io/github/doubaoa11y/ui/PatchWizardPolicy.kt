@@ -8,6 +8,7 @@ import io.github.doubaoa11y.patch.ApkPatcher
 internal object PatchWizardPolicy {
     enum class Stage {
         RETRY,
+        OFFICIAL_A11Y_BLOCKED,
         NEED_INSTALL_PERMISSION,
         INSTALL_PREPARED,
         NEED_OFFICIAL_DOUBAO,
@@ -26,7 +27,8 @@ internal object PatchWizardPolicy {
         val hasPrepared: Boolean,
         val preparedIsHotUpdate: Boolean,
         val preparedSingleApk: Boolean,
-        val runtimeMismatch: Boolean = false
+        val runtimeMismatch: Boolean = false,
+        val officialA11yBlocked: Boolean = false
     )
 
     data class Decision(
@@ -39,6 +41,9 @@ internal object PatchWizardPolicy {
     @JvmStatic
     fun decide(input: Input): Decision = when {
         input.kind == ApkPatcher.PatchKind.UNKNOWN -> Decision(Stage.RETRY)
+
+        input.kind != ApkPatcher.PatchKind.NOT_INSTALLED && input.officialA11yBlocked ->
+            Decision(Stage.OFFICIAL_A11Y_BLOCKED, shouldClearStalePrepared = input.hasPrepared)
 
         input.kind == ApkPatcher.PatchKind.EXTERNAL_INTEGRATED || input.kind == ApkPatcher.PatchKind.MANAGER ->
             Decision(Stage.OTHER_PATCHED_UNINSTALL)

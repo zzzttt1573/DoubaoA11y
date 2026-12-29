@@ -25,6 +25,7 @@ internal object HomeStatusPolicy {
         EXTERNAL_GUIDE("查看重新注入说明"),
         FORCE_STOP("去强行停止豆包输入法"),
         ACCESSIBILITY("打开无障碍设置"),
+        COPY_QQ("复制QQ群号"),
         RETRY("重新检测")
     }
 
@@ -33,7 +34,8 @@ internal object HomeStatusPolicy {
         val action: Action? = null,
         val warning: String? = null,
         val conclusive: Boolean = false,
-        val staleRuntimeSource: String? = null
+        val staleRuntimeSource: String? = null,
+        val officialA11yBlocked: Boolean = false
     )
 
     fun decide(apk: DoubaoStatus, receipt: Receipt, moduleOn: Boolean): Decision {
@@ -47,6 +49,14 @@ internal object HomeStatusPolicy {
         if (kind == PatchKind.NOT_INSTALLED) {
             val failure = if (receipt.kind == ReceiptKind.SEND_FAILED) "联系豆包失败（${receipt.message}）。" else ""
             return status("${failure}未安装豆包输入法。请去应用商店安装豆包输入法。", conclusive = true)
+        }
+        if (ConfigSpec.isOfficialA11yDoubao(apk.versionCode, apk.versionName)) {
+            return Decision(
+                text = ConfigSpec.officialA11yBlockMessage(apk.versionCode, apk.versionName),
+                action = Action.COPY_QQ,
+                conclusive = true,
+                officialA11yBlocked = true
+            )
         }
 
         val integrated = kind == PatchKind.LOCAL_INTEGRATED || kind == PatchKind.EXTERNAL_INTEGRATED

@@ -153,7 +153,8 @@ object PatchWizardPage {
                 hasPrepared = prepared != null,
                 preparedIsHotUpdate = prepared?.isHotUpdate == true,
                 preparedSingleApk = prepared?.singleApk == true,
-                runtimeMismatch = runtimeMismatch
+                runtimeMismatch = runtimeMismatch,
+                officialA11yBlocked = ConfigSpec.isOfficialA11yDoubao(st.versionCode, st.versionName)
             )
         )
 
@@ -161,6 +162,13 @@ object PatchWizardPage {
             PatchWizardPolicy.Stage.RETRY -> {
                 setSummary(h, "暂时无法检测豆包输入法状态（${st.failure}），请点下方重新检测。", announce)
                 setPrimary(h, "重新检测") { refresh(act, true) }
+            }
+
+            PatchWizardPolicy.Stage.OFFICIAL_A11Y_BLOCKED -> {
+                if (decision.shouldClearStalePrepared && prepared != null) ApkPatcher.clearPrepared(act, prepared)
+                setSummary(h, ConfigSpec.officialA11yBlockMessage(st.versionCode, st.versionName), announce)
+                setPrimary(h, "复制QQ群号") { act.copyQqGroup() }
+                addSecondary(h, "刷新状态") { refresh(act, announce = true) }
             }
 
             PatchWizardPolicy.Stage.NEED_INSTALL_PERMISSION -> {
