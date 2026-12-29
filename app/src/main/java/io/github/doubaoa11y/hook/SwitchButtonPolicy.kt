@@ -50,6 +50,17 @@ object SwitchButtonPolicy {
      * keyboardTopInWindow 是键盘顶边在 decor 窗口坐标里的 y；
      * 放不下（顶边之上不够一行高）或尺寸未知返回 null，调用方不挂/保持。
      */
+    /**
+     * 整行锚点顶边（屏幕坐标，ours.8 两行共存）：取 InputView 顶与
+     * 原生候选/工具栏带顶中更靠上者，行底贴锚点——原生带无论在
+     * InputView 内还是其上，整行都不压原生工具栏。两者都拿不到回 null。
+     */
+    fun anchorTop(inputTop: Int?, barTop: Int?): Int? = when {
+        inputTop == null -> barTop
+        barTop == null -> inputTop
+        else -> minOf(inputTop, barTop)
+    }
+
     fun rowTopMargin(keyboardTopInWindow: Int, rowHeight: Int): Int? {
         if (rowHeight <= 0 || keyboardTopInWindow < rowHeight) return null
         return keyboardTopInWindow - rowHeight

@@ -139,7 +139,12 @@ object SwitchButton {
         } catch (_: Throwable) {
             null
         } ?: return
-        val kbTopScreen = FullscreenMode.measuredKeyboardTop()
+        // 两行共存（ours.8）：锚点取 InputView 顶与原生候选/工具栏
+        // 带顶更靠上者，整行永远在原生工具栏之上，不压不吃原生行
+        val kbTopScreen = SwitchButtonPolicy.anchorTop(
+            FullscreenMode.measuredKeyboardTop(),
+            VirtualKeys.toolbarTop(dv),
+        )
         if (kbTopScreen == null) {
             // 键盘刚显示时 InputView 还没布局：稍后重试几次，别把行丢了
             if (rowView?.parent == null && retries < 5) {

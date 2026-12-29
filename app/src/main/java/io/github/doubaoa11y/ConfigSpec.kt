@@ -9,8 +9,8 @@ package io.github.doubaoa11y
  */
 object ConfigSpec {
     /** 模块自己的版本（build.gradle.kts 从这里读） */
-    const val MODULE_VERSION_CODE = 69
-    const val MODULE_VERSION_NAME = "3.3.5-ours.7"
+    const val MODULE_VERSION_CODE = 70
+    const val MODULE_VERSION_NAME = "3.3.5-ours.8"
 
     const val TARGET_PACKAGE = "com.bytedance.android.doubaoime"
     /** 已适配的豆包版本：版本号 -> 版本名 */
@@ -154,7 +154,7 @@ object ConfigSpec {
         // 键盘上方整行工具栏（复合版段3）：默认关，不开不扰；
         // 行上放哪些功能、什么顺序在「自定义工具栏」页里随意替换调整
         Item("toolbarRowOn", "键盘上方工具栏", false, Group.GESTURE,
-            "提示：在键盘上方加一排工具按钮，现有功能都能放上去、随意替换和调整顺序；摸到报名字、抬手执行"),
+            "提示：在原生工具栏上方再加一排工具按钮，两行都能用；现有功能都能放上去、随意替换和调整顺序；摸到报名字、抬手执行"),
         Item("fsHaptic", "执行手势时反馈", true, Group.FIXED,
             "提示：每做一个手势震一下，动作做不了时震两下并说明原因"),
         Item("fsDrag", "启用拖动手势", false, Group.GESTURE,

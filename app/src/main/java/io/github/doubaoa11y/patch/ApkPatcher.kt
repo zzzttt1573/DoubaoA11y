@@ -127,6 +127,60 @@ object ApkPatcher {
         prepared.dir.deleteRecursively()
     }
 
+    /**
+     * 孤儿回收（ours.8）：删非 current 指针指向的全部代目录。
+     * 待装的当前代不动（卸载官方靠它装回）。修补开始与向导刷新时调，
+     * 止住默认安装通道每更新一次多留一个整包的累积。
+     */
+    @Synchronized
+    fun pruneOrphanGenerations(context: Context) {
+        try {
+            val dir = outputDir(context)
+            val names = dir.list()?.toList() ?: return
+            val pointerName = try {
+                pointer(context).readText().trim().ifEmpty { null }
+            } catch (_: Throwable) {
+                null
+            }
+            deleteGenerations(context, dir, PatchCachePolicy.orphanGenerations(names, pointerName), "孤儿回收")
+        } catch (t: Throwable) {
+            PatchLog.e(context, "修补缓存孤儿回收失败", t)
+        }
+    }
+
+    /**
+     * 装完即清（ours.8）：已确认装好（INTEGRATED_READY）后全部代
+     * 目录+指针可删，缓存包无保留价值；强制重新同步会重新生成。
+     */
+    @Synchronized
+    fun clearAllGenerations(context: Context) {
+        try {
+            val dir = outputDir(context)
+            val names = dir.list()?.toList() ?: return
+            deleteGenerations(context, dir, PatchCachePolicy.allGenerations(names), "装完即清")
+            pointer(context).delete()
+        } catch (t: Throwable) {
+            PatchLog.e(context, "修补缓存装完即清失败", t)
+        }
+    }
+
+    private fun deleteGenerations(context: Context, dir: File, names: List<String>, why: String) {
+        if (names.isEmpty()) return
+        var freed = 0L
+        var deleted = 0
+        for (name in names) {
+            val gen = File(dir, name)
+            val size = gen.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            if (gen.deleteRecursively()) {
+                freed += size
+                deleted++
+            }
+        }
+        if (deleted > 0) {
+            PatchLog.i(context, "修补缓存清理（$why）：删 $deleted 代，释放 ${freed / (1024 * 1024)}MB")
+        }
+    }
+
     fun confirmUninstall(prepared: PreparedOutput) {
         File(prepared.dir, "verified").writeText("ok")
     }
@@ -281,6 +335,8 @@ object ApkPatcher {
             checkNotNull(LocalKeystore.loadIfExists(context)) { "本机签名密钥已缺失，请重新检测" }
         } else LocalKeystore.loadOrCreate(context)
 
+        // 孤儿回收（ours.8）：生成新代前清旧孤儿，当前指针代保留
+        pruneOrphanGenerations(context)
         val outDir = File(outputDir(context), java.util.UUID.randomUUID().toString())
         check(outDir.mkdirs()) { "无法创建修补目录" }
         val slimModule = File(outDir, "module_slim.apk")
@@ -309,6 +365,8 @@ object ApkPatcher {
             )
             check(inspect(context).sourceIdentity == st.sourceIdentity) { "豆包已变更，请重新修补" }
             savePreparedMeta(context, out, st)
+            // 指针已切到新代，旧代成孤儿立即回收（ours.8）
+            pruneOrphanGenerations(context)
             out
         } catch (t: Throwable) {
             outDir.deleteRecursively()

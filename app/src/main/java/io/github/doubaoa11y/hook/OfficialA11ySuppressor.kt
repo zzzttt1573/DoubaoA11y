@@ -48,6 +48,7 @@ object OfficialA11ySuppressor {
         if (plan.announceAndFocus) installed += hookAnnounceAndFocus(cl)
         if (plan.candidateSpeech) installed += hookCandidateSpeech(cl)
         if (plan.helperFallback && kbView != null) installed += hookHelperFallback(kbView)
+        if (plan.helperFallback) installed += hookIdleHelper(cl)
         if (installed > 0) {
             L.i(
                 "官方无障碍层压制已安装 $installed 处（进程=$processName）；" +
@@ -215,6 +216,34 @@ object OfficialA11ySuppressor {
             (p.thisObject as? View)?.let { neutralizeHelper(it) }
         }),
     )
+
+    /**
+     * CandidateIdleView 自带 ExploreByTouchHelper（ours.8）：hover 已由
+     * Hook 2 恢复标准分发，但其 dispatchTouchEvent 仍先过 helper，
+     * 模块合成点击（tapView 注入触摸）被 helper 截走、原生工具栏
+     * 点了没反应。attach 与 setMode 后中和 helper（清 delegate+字段），
+     * 触摸直达按钮本体。只中和不改 dispatchTouchEvent 路由本身。
+     */
+    private fun hookIdleHelper(cl: ClassLoader): Int {
+        val idle = Hooker.findClassQuiet(
+            "com.bytedance.common_biz.tool_bar.view.views.CandidateIdleView", cl
+        ) ?: return 0
+        var count = 0
+        count += hookExact(
+            idle, "onAttachedToWindow", arrayOf(),
+            SafeHook("Suppress.idleHelper.attach", after = { p ->
+                if (moduleOn()) (p.thisObject as? View)?.let { neutralizeHelper(it) }
+            }),
+        )
+        count += hookExact(
+            idle, "setMode",
+            arrayOf(Int::class.javaPrimitiveType!!, Boolean::class.javaPrimitiveType!!),
+            SafeHook("Suppress.idleHelper.setMode", after = { p ->
+                if (moduleOn()) (p.thisObject as? View)?.let { neutralizeHelper(it) }
+            }),
+        )
+        return count
+    }
 
     private fun neutralizeHelper(v: View) {
         // 字段名未混淆；兜底按形状找：类型父类为 ExploreByTouchHelper 的字段

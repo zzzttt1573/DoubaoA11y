@@ -96,6 +96,8 @@ object PatchWizardPage {
         val app = act.applicationContext
         Thread {
             val result = runCatching {
+                // 孤儿回收（ours.8）：探测线程顺手清非指针代
+                ApkPatcher.pruneOrphanGenerations(app)
                 val st = ApkPatcher.inspect(app)
                 st to ApkPatcher.loadPrepared(app, st)
             }
@@ -322,7 +324,10 @@ object PatchWizardPage {
             }
 
             PatchWizardPolicy.Stage.INTEGRATED_READY -> {
-                if (decision.shouldClearStalePrepared && prepared != null) ApkPatcher.clearPrepared(act, prepared)
+                // 装完即清（ours.8）：已确认装好，全部代+指针清掉，
+                // 不再依赖 prepared（默认通道装完 loadPrepared 必 null，
+                // 旧条件恒假是死代码，整包代目录因此累积）
+                Thread { ApkPatcher.clearAllGenerations(act.applicationContext) }.start()
                 setSummary(
                     h,
                     "豆包输入法（${st.versionName}）已经装好最新版无障碍模块（${ConfigSpec.MODULE_VERSION_NAME}）。\n\n" +

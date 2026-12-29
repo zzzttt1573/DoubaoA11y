@@ -56,6 +56,18 @@ class SwitchButtonPolicyTest {
     }
 
     @Test
+    fun anchorTop_barAboveInput_rowAboveNativeBar() {
+        // 原生候选/工具栏带若在 InputView 之上，整行锚到带顶之上，
+        // 不许压住原生工具栏（ours.8 两行共存）
+        assertEquals(900, p.anchorTop(inputTop = 1000, barTop = 900))
+        assertEquals(1000, p.anchorTop(inputTop = 1000, barTop = 1000))
+        assertEquals(1000, p.anchorTop(inputTop = 1000, barTop = 1100))
+        assertEquals(1000, p.anchorTop(inputTop = 1000, barTop = null))
+        assertEquals(900, p.anchorTop(inputTop = null, barTop = 900))
+        assertNull(p.anchorTop(inputTop = null, barTop = null))
+    }
+
+    @Test
     fun chipSizeConstants_matchForkCalibration() {
         assertEquals(48, p.BUTTON_HEIGHT_DP)
         assertEquals(8, p.BUTTON_PADDING_X_DP)

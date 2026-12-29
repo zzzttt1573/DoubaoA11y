@@ -428,7 +428,9 @@ object SwitchToolbar {
         }
         val container = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            isClickable = true
+            // 容器不吃触摸（ours.8）：只有芯片可点，缝隙触摸穿过去，
+            // 不挡原生工具栏与手势层
+            isClickable = false
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         for (row in rows) {

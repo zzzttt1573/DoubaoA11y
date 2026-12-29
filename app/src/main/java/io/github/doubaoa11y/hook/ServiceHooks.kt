@@ -46,9 +46,16 @@ object ServiceHooks {
                 PhraseNav.onKeyboardShown()
                 val identity = "${ei?.packageName}/${ei?.fieldId}/${ei?.inputType}"
                 val ic = ViewA11yHooks.service?.currentInputConnection
+                // 首句修（ours.8 补回 0.7.40/0.7.41）：同框判定在 reset
+                // 之前做——同框保留基线与双栈，换框才清；随后主动立基线，
+                // 语音首句不再撞基线重建被吞。
+                val verdict = UndoRecorder.noteInputStart(
+                    ei?.packageName, ei?.fieldId ?: 0, ei?.fieldName, ei?.inputType ?: 0,
+                    p.args[1] as? Boolean ?: false,
+                )
+                guarded("UndoRecorder.reset") { UndoRecorder.reset(verdict.same) }
+                guarded("UndoRecorder.prime") { UndoRecorder.primeBaselineIfNeeded() }
                 if (editorConnection !== ic || editorIdentity != identity || p.args[1] != true) {
-                    // 换输入框清撤销双栈并重立基线（ours.2 自研撤销记录侧）
-                    guarded("UndoRecorder.reset") { UndoRecorder.reset() }
                     editorConnection = ic
                     KeyboardOps.cancelOrganizeWatch()
                     Voice.onInputEnd()
@@ -200,6 +207,9 @@ object ServiceHooks {
         }
         guarded("KeyboardOps.resetVoice") { KeyboardOps.resetVoice() }
         guarded("Voice.onInputEnd") { Voice.onInputEnd() }
+        // 键盘收起不换编辑框：乐观保留基线与双栈（0.7.40 首句修），
+        // 下一次换输入框时再裁决
+        guarded("UndoRecorder.resetHide") { UndoRecorder.reset(sameEditor = true) }
         guarded("Candidates.reset") { Candidates.editorChanged() }
         guarded("VirtualKeys.reset") { VirtualKeys.reset() }
         guarded("EditPanel.close") { EditPanel.close() }
