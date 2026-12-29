@@ -35,6 +35,8 @@ object NativeSettingsA11y {
     private const val CHECKBOX_LIST = WIDGET_PKG + "ImeCheckBoxList"
     private const val SLIDER = WIDGET_PKG + "ImeStepSlider"
     private const val MAIN_FRAGMENT = "com.bytedance.android.input.fragment.settings.MainFragment"
+    private const val BASE_FRAGMENT =
+        "com.bytedance.android.input.fragment.settings.BaseSettingsFragment"
     private const val ASSO_FRAGMENT =
         "com.bytedance.android.input.fragment.settings.IntelligentAssociationFragment"
     private const val CARD_ID_NAME = "settings_image_check_box"
@@ -88,6 +90,7 @@ object NativeSettingsA11y {
         installCheckBoxes()
         installSliders()
         installAssoEntries(cl)
+        installGenericSweep(cl)
         L.i("豆包设置页无障碍已装：行类 ${rowClasses.size}/3，复选框 ${checkboxCls != null}，滑块 ${sliderCls != null}")
     }
 
@@ -100,9 +103,8 @@ object NativeSettingsA11y {
             SafeHook("NativeSettingsA11y.switch", after = { p ->
                 val sw = p.thisObject as? CompoundButton ?: return@SafeHook
                 if (!on(sw.context)) return@SafeHook
-                val row = settingsRowOf(sw) ?: return@SafeHook
                 attachSwitchDelegate(sw)
-                refreshSwitchFields(sw, row)
+                refreshSwitchFields(sw)
             })
         )
     }
@@ -126,8 +128,9 @@ object NativeSettingsA11y {
                 super.onInitializeAccessibilityNodeInfo(host, info)
                 try {
                     val cb = host as? CompoundButton ?: return
-                    val row = settingsRowOf(cb) ?: return
-                    rowTitle(row, cb)?.let { info.contentDescription = it }
+                    titleForToggle(cb)?.let { info.contentDescription = it }
+                    info.isCheckable = true
+                    info.isChecked = cb.isChecked
                     if (Build.VERSION.SDK_INT >= 30) info.stateDescription = switchState(cb.isChecked)
                 } catch (t: Throwable) {
                     L.hookError("NativeSettingsA11y.switchNode", t)
@@ -137,16 +140,38 @@ object NativeSettingsA11y {
     }
 
     /** 控件自己的描述也写一份，读屏不重建节点时也能拿到 */
-    private fun refreshSwitchFields(sw: CompoundButton, row: View) {
+    private fun refreshSwitchFields(sw: CompoundButton) {
         try {
-            rowTitle(row, sw)?.let { sw.contentDescription = it }
+            titleForToggle(sw)?.let { sw.contentDescription = it }
             if (Build.VERSION.SDK_INT >= 30) sw.stateDescription = switchState(sw.isChecked)
         } catch (t: Throwable) {
             L.hookError("NativeSettingsA11y.refreshSwitch", t)
         }
     }
 
-    private fun switchState(checked: Boolean) = if (checked) "已开启" else "已关闭"
+    private fun switchState(checked: Boolean) =
+        SettingsLabelPolicy.switchState(checked)
+
+    /** 开关标题：已知设置行优先；不在已知行类里就逐级往上找同行文字（语音页等新行型）。 */
+    private fun titleForToggle(v: View): String? {
+        settingsRowOf(v)?.let { rowTitle(it, v)?.let { t -> return t } }
+        var p = v.parent as? View
+        var depth = 0
+        while (p != null && depth < 6) {
+            val t = SettingsLabelPolicy.titleOf(
+                listOf(
+                    (findById(p, "item_title") as? TextView)?.text?.toString(),
+                    (findById(p, "check_box_text") as? TextView)?.text?.toString(),
+                    firstText(p, v),
+                )
+            )
+            // 只认近身一两层的文字，避免把整页标题安到开关头上
+            if (t != null && depth <= 2) return t
+            p = p.parent as? View
+            depth++
+        }
+        return null
+    }
 
     /** 行标题：先按 id 找，找不到用行里第一段文字（跳过开关本身） */
     private fun rowTitle(row: View, exclude: View?): String? {
@@ -269,6 +294,26 @@ object NativeSettingsA11y {
             val target = checkTarget(cb)
             val label = checkLabel(cb, target)
             val radio = isRadioGroup(cb)
+            // 直写控件本身：读屏焦点落在复选图/整行时不靠节点重建也能读到名字
+            // （语音页单选列表此前只挂 Delegate，焦点停在无名图片上读不出）
+            val checked = checkState(cb)
+            if (!label.isNullOrEmpty()) {
+                cb.contentDescription = label
+                if (target !== cb && target.contentDescription.isNullOrBlank()) {
+                    target.contentDescription = label
+                }
+            }
+            if (checked != null && Build.VERSION.SDK_INT >= 30) {
+                val st = SettingsLabelPolicy.checkState(checked, radio)
+                cb.stateDescription = st
+                if (target !== cb) target.stateDescription = st
+            }
+            try {
+                cb.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                target.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                target.isFocusable = true
+            } catch (_: Throwable) {
+            }
             attachCheckDelegate(target, cb, label, radio)
             if (target !== cb) attachCheckDelegate(cb, cb, label, radio)
         } catch (t: Throwable) {
@@ -284,13 +329,14 @@ object NativeSettingsA11y {
                 try {
                     // 状态每次现读，和图片保持一致
                     val checked = checkState(cb) ?: return
-                    if (!label.isNullOrEmpty()) info.contentDescription = label
+                    val live = checkLabel(cb, checkTarget(cb)) ?: label
+                    if (!live.isNullOrEmpty()) info.contentDescription = live
                     info.className = if (radio) "android.widget.RadioButton" else "android.widget.CheckBox"
                     info.isCheckable = true
                     info.isChecked = checked
                     if (Build.VERSION.SDK_INT >= 30) {
-                        info.stateDescription = if (radio) (if (checked) "已选中" else "未选中")
-                        else (if (checked) "已勾选" else "未勾选")
+                        info.stateDescription =
+                            SettingsLabelPolicy.checkState(checked, radio)
                     }
                 } catch (t: Throwable) {
                     L.hookError("NativeSettingsA11y.checkNode", t)
@@ -535,5 +581,127 @@ object NativeSettingsA11y {
             }
         }
         return null
+    }
+
+    // ---------------- 全设置页扫漏（ours.3） ----------------
+    // 语音页以下单选列表、以及其他设置页不在已知行类里的开关/可点行，
+    // 靠逐个钩子漏了。进页后整树扫一遍：开关、复选、可点无名行补标签。
+    // 只在 :Setting 进程、模块总开关开时跑；不改点击与保存。
+
+    private fun installGenericSweep(cl: ClassLoader) {
+        val base = Hooker.findClassQuiet(BASE_FRAGMENT, cl) ?: run {
+            L.w("豆包设置页无障碍：找不到设置基类，全页扫漏跳过")
+            return
+        }
+        val hook = SafeHook("NativeSettingsA11y.sweep", after = { p ->
+            val root = (p.args.getOrNull(0) as? View)
+                ?: (try {
+                    XposedHelpers.callMethod(p.thisObject, "getView") as? View
+                } catch (_: Throwable) {
+                    null
+                }) ?: return@SafeHook
+            if (!on(root.context)) return@SafeHook
+            root.post { if (on(root.context)) sweepTree(root) }
+            root.postDelayed({ if (on(root.context)) sweepTree(root) }, 400)
+        })
+        Hooker.method(base, "onViewCreated", arrayOf(View::class.java, Bundle::class.java), hook)
+        Hooker.method(base, "onResume", emptyArray(), hook)
+        // 单选列表动态建行：建完/改选后补扫该列表
+        checkboxListCls?.let { cls ->
+            val listHook = SafeHook("NativeSettingsA11y.checkList", after = { p ->
+                val v = p.thisObject as? View ?: return@SafeHook
+                if (on(v.context)) v.post { sweepTree(v) }
+            })
+            Hooker.byName(cls, "setItems", listHook)
+            Hooker.byName(cls, "a", listHook)
+        }
+    }
+
+    private fun sweepTree(root: View) {
+        try {
+            sweepView(root)
+        } catch (t: Throwable) {
+            L.hookError("NativeSettingsA11y.sweepTree", t)
+        }
+    }
+
+    private fun sweepView(v: View) {
+        when {
+            v is CompoundButton -> {
+                attachSwitchDelegate(v)
+                refreshSwitchFields(v)
+            }
+            checkboxCls?.isInstance(v) == true -> attachCheckBox(v)
+            else -> labelClickableRow(v)
+        }
+        if (v is ViewGroup) {
+            for (i in 0 until v.childCount) sweepView(v.getChildAt(i))
+        }
+    }
+
+    private fun labelClickableRow(v: View) {
+        val ownText = (v as? TextView)?.text?.toString()
+        val descendant = if (v is ViewGroup) firstText(v, null) else null
+        if (!SettingsLabelPolicy.needsRowLabel(
+                v.isClickable, ownText, v.contentDescription?.toString(), descendant
+            )
+        ) return
+        val toggle = findToggle(v)
+        val clickableKids = countClickableDescendants(v)
+        if (!SettingsLabelPolicy.isLeafRow(clickableKids, toggle != null)) return
+        val label = descendant?.trim() ?: return
+        v.contentDescription = label
+        try {
+            v.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            v.isFocusable = true
+        } catch (_: Throwable) {
+        }
+        if (toggle != null && attached.add(v)) {
+            v.accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(
+                    host: View, info: AccessibilityNodeInfo
+                ) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    try {
+                        info.contentDescription = firstText(host, null) ?: label
+                        val checked = toggleChecked(toggle) ?: return
+                        info.isCheckable = true
+                        info.isChecked = checked
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            info.stateDescription = if (toggle is CompoundButton) {
+                                SettingsLabelPolicy.switchState(checked)
+                            } else {
+                                SettingsLabelPolicy.checkState(checked, radio = true)
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        L.hookError("NativeSettingsA11y.rowNode", t)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun findToggle(root: View): View? {
+        if (root is CompoundButton || checkboxCls?.isInstance(root) == true) return root
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) findToggle(root.getChildAt(i))?.let { return it }
+        }
+        return null
+    }
+
+    private fun toggleChecked(toggle: View): Boolean? =
+        if (toggle is CompoundButton) toggle.isChecked else checkState(toggle)
+
+    private fun countClickableDescendants(root: View): Int {
+        var n = 0
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                val c = root.getChildAt(i)
+                if (c.isClickable) n++
+                n += countClickableDescendants(c)
+            }
+        }
+        return n
     }
 }
