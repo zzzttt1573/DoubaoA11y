@@ -446,8 +446,14 @@ object NativeSettingsA11y {
         if (target != cur) {
             try {
                 XposedHelpers.callMethod(v, "setProgress", target, false)
-                // g(true) 是滑块自己的“值变了”通知，和手指拖完松开走同一条路，豆包才会保存
-                XposedHelpers.callMethod(v, "g", true)
+                // 滑块自己的“值变了”通知，和手指拖完松开走同一条路，豆包才会保存；
+                // 1.5.13 改名 h(Z)，旧版 g(Z)，按形状定位（见 OfficialA11ySuppressorPolicy）
+                val methods = declaredMethodShapes(v.javaClass)
+                val chosen = OfficialA11ySuppressorPolicy.chooseStepNotifyMethod(methods.map { it.second })
+                    ?: throw NoSuchMethodException("ImeStepSlider 进度通知方法形状未命中")
+                methods.first { it.second == chosen }.first
+                    .apply { isAccessible = true }
+                    .invoke(v, true)
             } catch (t: Throwable) {
                 L.hookError("NativeSettingsA11y.sliderSet", t)
                 return false

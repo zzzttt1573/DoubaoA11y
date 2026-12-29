@@ -30,7 +30,7 @@ object JniHooks {
         "showToast",
         "hideToast",
         "onSendStateChanged",
-        "triggerLongPressVibrate",
+        // triggerLongPressVibrate 在 1.5.13 已删除，不再记录（旧版也只是日志）
     )
 
     fun install(cl: ClassLoader) {
@@ -90,7 +90,7 @@ object JniHooks {
             }))
 
         // 键盘类型切换：真正的处理被 post 到主线程，处理完再查询类型。
-        // 这个 lambda 的编号随豆包版本变：1.5.4 是 $49，1.5.5 是 $51，豆包里有哪个就钩哪个
+        // 这个 lambda 的编号随豆包版本变：1.5.4 是 $49，1.5.5 是 $51，1.5.13 是 $180，豆包里有哪个就钩哪个
         val declared = try {
             c.declaredMethods.map { it.name }.toSet()
         } catch (t: Throwable) {
@@ -108,9 +108,7 @@ object JniHooks {
                 PhraseNav.onOwnerUpdated(p.args)
             }))
         }
-        val lambdaName = listOf("lambda\$onKeyboardBoardTypeChanged\$49", "lambda\$onKeyboardBoardTypeChanged\$51")
-            .firstOrNull { it in declared }
-            ?: declared.firstOrNull { it.startsWith("lambda\$onKeyboardBoardTypeChanged\$") }
+        val lambdaName = OfficialA11ySuppressorPolicy.chooseBoardTypeLambda(declared)
         val queried = lambdaName != null && Hooker.byName(c, lambdaName, SafeHook("boardTypeChanged.lambda", after = { _ ->
             if (A11yState.recording && Config.b("queryNative")) queryBoardType("键盘切换后")
             if (A11yState.recording) ViewA11yHooks.dumpTreeLater("键盘切换后")

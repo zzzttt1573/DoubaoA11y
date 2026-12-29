@@ -16,6 +16,8 @@ class HookEntry : IXposedHookLoadPackage {
             installStep("MetasecCompat.install") { MetasecCompat.install(lpparam) }
             installStep("NativeBackup.installEarlyRestoreHook") { NativeBackup.installEarlyRestoreHook(lpparam.appInfo?.dataDir) }
             installStep("KeyboardViewHooks.install") { KeyboardViewHooks.install(cl) }
+            // 1.5.13 官方自带无障碍层压制：须在键盘视图创建前装好，handleLoadPackage 时机天然满足
+            installStep("OfficialA11ySuppressor.install") { OfficialA11ySuppressor.install(cl, lpparam.processName) }
             installStep("JniHooks.install") { JniHooks.install(cl) }
             installStep("ServiceHooks.install") { ServiceHooks.install(cl) }
             installStep("InputHooks.install") { InputHooks.install() }

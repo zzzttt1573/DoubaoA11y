@@ -23,6 +23,7 @@ object ConfigSpec {
         100509018L to "1.5.9",
         100510012L to "1.5.10",
         100511012L to "1.5.11",
+        100513012L to "1.5.13",
     )
     val SUPPORTED_NAMES: String get() = SUPPORTED_VERSIONS.values.distinct().joinToString("、")
 
