@@ -50,6 +50,8 @@ class SettingsActivity : Activity() {
         const val GESTURE_COMPOUND = "gesture_compound"
         const val GESTURE_DRAG = "gesture_drag"
         const val EDITOPTS = "editopts"
+        const val TOOLBAR_ROW = "toolbar_row"
+        const val TOOLBAR_ROW_ADD = "toolbar_row_add"
         const val SENTENCE_SYMBOLS = "sentence_symbols"
         const val WORDS = "words"
         const val WORDS_IMPORT = "words_import"
@@ -147,7 +149,7 @@ class SettingsActivity : Activity() {
         resumed = true
         AppStorage.onResume(this)
         PatchWizardPage.onResume(this)
-        if (pausedOnce && page in setOf(CANDIDATE, WORDS, STATE, SOUND, BACKUP)) {
+        if (pausedOnce && page in setOf(CANDIDATE, WORDS, STATE, SOUND, BACKUP, TOOLBAR_ROW)) {
             build()
         }
         // 使用须知还没同意时先不查状态，免得读屏读状态盖过须知
@@ -191,6 +193,8 @@ class SettingsActivity : Activity() {
         GESTURE_COMPOUND -> "折线手势"
         GESTURE_DRAG -> "拖动手势"
         EDITOPTS -> "自定义编辑菜单"
+        TOOLBAR_ROW -> "自定义工具栏"
+        TOOLBAR_ROW_ADD -> "添加工具"
         SENTENCE_SYMBOLS -> "自定义分隔符号"
         WORDS -> "自定义解释词"
         WORDS_IMPORT -> "导入解释词"
@@ -263,6 +267,8 @@ class SettingsActivity : Activity() {
             GESTURE_COMPOUND -> GesturePage.fillCompound(this, root)
             GESTURE_DRAG -> GesturePage.fillDrag(this, root)
             EDITOPTS -> EditOptsPage.fill(this, root)
+            TOOLBAR_ROW -> ToolbarRowPage.fill(this, root)
+            TOOLBAR_ROW_ADD -> ToolbarRowPage.fillAdd(this, root)
             SENTENCE_SYMBOLS -> GesturePage.fillSentenceSymbols(this, root)
             WORDS_IMPORT -> WordTransfer.fillImportList(this, root)
             BACKUP -> SettingsBackup.fill(this, root)

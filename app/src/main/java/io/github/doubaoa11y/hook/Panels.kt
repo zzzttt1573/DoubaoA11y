@@ -209,6 +209,7 @@ object Panels {
             if (!panel.isShown) return false
             note(panel, triggerFocus = false)
             TouchGuard.syncPanel()
+            ServiceHooks.guarded("SwitchButton.sync.panelOpen") { SwitchButton.sync("读屏面板打开") }
             TatansBridge.update("打开读屏面板")
             L.i("打开了 ${panel.javaClass.simpleName}，交给读屏")
             schedulePanelFocus(panel, skipIfFocused = false)

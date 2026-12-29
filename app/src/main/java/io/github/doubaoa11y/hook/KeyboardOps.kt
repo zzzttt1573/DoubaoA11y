@@ -233,8 +233,16 @@ object KeyboardOps {
         return Candidates.editorSelectionEmpty ?: true
     }
 
+    /**
+     * 整行工具栏芯片的发送入口（复合版段3 胶水1）：半屏形态下芯片也要能发，
+     * 故不查 FullscreenMode.active 门（手势路仍查，防退出上半屏后误发）；
+     * 草稿清空核验环照走，只是重试与收起不再以 active 为条件。
+     * 门控不过时明确播报“发送失败”，不静默吞掉。
+     */
+    fun sendFromToolbar(hideAfter: Boolean): Boolean = send(hideAfter, requireFullscreen = false)
+
     /** 发送动作：兼容聊天框发送与搜索/前往；不误触发“完成”收起键盘，不在不支持发送的框打出换行，失败报“发送失败”且不收起键盘。 */
-    private fun send(hideAfter: Boolean): Boolean {
+    private fun send(hideAfter: Boolean, requireFullscreen: Boolean = true): Boolean {
         if (pendingSend != null) return true
         val initialIc = ic() ?: return false
         val token = Any()
@@ -247,7 +255,7 @@ object KeyboardOps {
         }
         fun success() {
             cancelPendingSend()
-            if (hideAfter && FullscreenMode.active) {
+            if (hideAfter && (FullscreenMode.active || !requireFullscreen)) {
                 ServiceHooks.suppressHideSpeechOnce()
                 hide(announce = false)
             }
@@ -263,13 +271,14 @@ object KeyboardOps {
                 val curIc = ic()
                 val curInfo = service()?.currentInputEditorInfo
                 // 搜索/前往动作触发页面跳转导致失去输入框，视为成功
-                if (isNavAction && (curIc == null || curInfo == null || curInfo.inputType == 0 || !FullscreenMode.active)) {
+                if (isNavAction && (curIc == null || curInfo == null || curInfo.inputType == 0 ||
+                        (requireFullscreen && !FullscreenMode.active))) {
                     success()
                     return
                 }
                 if (curIc != null && draftEmpty(curIc) == true) {
                     success()
-                } else if (curIc != null && FullscreenMode.active && attempt < 3) {
+                } else if (curIc != null && (FullscreenMode.active || !requireFullscreen) && attempt < 3) {
                     main.postDelayed({ verify(attempt + 1) }, 220L)
                 } else {
                     failure()
@@ -281,8 +290,10 @@ object KeyboardOps {
             try {
                 val curIc = ic()
                 val info = service()?.currentInputEditorInfo
-                if (curIc == null || curIc !== initialIc || !A11yState.recording || !FullscreenMode.active) {
-                    cancelPendingSend()
+                if (curIc == null || curIc !== initialIc || !A11yState.recording ||
+                    (requireFullscreen && !FullscreenMode.active)) {
+                    // 手势路退出上半屏静默取消；工具栏路是用户明确点按，失败要出声
+                    if (requireFullscreen) cancelPendingSend() else failure()
                     return@post
                 }
                 if (info == null || Candidates.composing || Candidates.engineTyping() == true || draftEmpty(curIc) == true) {

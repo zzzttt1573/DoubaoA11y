@@ -72,6 +72,8 @@ object EditPanel {
         }
         L.i("打开编辑面板")
         Speaker.speak("编辑面板")
+        // 整行工具栏在模块面板开时藏行（复合版段3）
+        ServiceHooks.guarded("SwitchButton.sync.editPanelOpen") { SwitchButton.sync("编辑面板打开") }
         return true
     }
 
@@ -131,6 +133,7 @@ object EditPanel {
         } catch (t: Throwable) {
             L.hookError("EditPanel.close", t)
         }
+        ServiceHooks.guarded("SwitchButton.sync.editPanelClose") { SwitchButton.sync("编辑面板关闭") }
     }
 
     private fun build(ctx: android.content.Context): View {
@@ -212,9 +215,15 @@ object EditPanel {
     // ---------------- 操作 ----------------
 
     private fun key(code: Int) {
-        val ic = ic() ?: return
-        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
-        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+        sendKey(code)
+    }
+
+    /** 向编辑框发一个按键（整行工具栏 Tab 芯片共用，复合版段3 胶水3）；无输入连接回 false */
+    fun sendKey(code: Int): Boolean {
+        val ic = ic() ?: return false
+        val down = ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+        val up = ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+        return down || up
     }
 
     private fun menu(id: Int, done: String?) {

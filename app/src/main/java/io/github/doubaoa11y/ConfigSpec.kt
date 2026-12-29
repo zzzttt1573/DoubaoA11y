@@ -151,6 +151,10 @@ object ConfigSpec {
         Item("touchVibrate", "触摸震动", true, Group.VIBRATE),
         // 全屏手势（这些只影响全屏输入，半屏输入、标准输入一条都不读）
         Item("upperGestureOn", "上半屏手势", true, Group.GESTURE),
+        // 键盘上方整行工具栏（复合版段3）：默认关，不开不扰；
+        // 行上放哪些功能、什么顺序在「自定义工具栏」页里随意替换调整
+        Item("toolbarRowOn", "键盘上方工具栏", false, Group.GESTURE,
+            "提示：在键盘上方加一排工具按钮，现有功能都能放上去、随意替换和调整顺序；摸到报名字、抬手执行"),
         Item("fsHaptic", "执行手势时反馈", true, Group.FIXED,
             "提示：每做一个手势震一下，动作做不了时震两下并说明原因"),
         Item("fsDrag", "启用拖动手势", false, Group.GESTURE,
@@ -579,6 +583,141 @@ object ConfigSpec {
             it.first !in DYNAMIC_ONLY_IDS
     }
 
+    // ---------------- 键盘上方整行工具栏（复合版段3） ----------------
+    //
+    // 功能池全集 76 项 = ACT 派生 57 + 原生工具栏 Q 键 14 + 额外 5。
+    // 池表是纯数据（key/标签/路由），设置页（ui 进程）与 hook 共用这一份，
+    // 避免两份表漂移；执行分发在 hook/SwitchToolbar.performTool：
+    // act != ACT_NONE 走 GestureMap.run(act)（收起/发送三项走工具栏专用路），
+    // nativeKey != null 走 ToolbarInject.triggerToolbarAction(nativeKey)
+    // （剪贴板/常用语 Q 不通时退 fallbackAct 按名点按），
+    // 两者皆空的额外 5 项按 key 直调（打开设置/逐字朗读/Tab/剪贴板与常用语上屏确认）。
+    // 我方 fork 的 REDO（恢复）在上游无等价物，出池；存串里含 REDO 时解析自动丢弃。
+    // 60 个非空 ACT 中 READ_ALL 与 READ_EDITOR 同函数合并，CLIPBOARD/PHRASES
+    // 并入原生项作兜底，故 ACT 派生 57 项。
+
+    class ToolbarToolSpec(
+        val key: String,
+        val label: String,
+        val act: Int = ACT_NONE,
+        val nativeKey: String? = null,
+        val fallbackAct: Int = ACT_NONE,
+    )
+
+    val TOOLBAR_ROW_TOOLS: List<ToolbarToolSpec> = listOf(
+        ToolbarToolSpec("PREV_CHAR", "上一个字符", ACT_PREV_CHAR),
+        ToolbarToolSpec("NEXT_CHAR", "下一个字符", ACT_NEXT_CHAR),
+        ToolbarToolSpec("PREV_LINE", "上一行", ACT_PREV_LINE),
+        ToolbarToolSpec("NEXT_LINE", "下一行", ACT_NEXT_LINE),
+        ToolbarToolSpec("LINE_START", "光标跳到行首", ACT_LINE_START),
+        ToolbarToolSpec("LINE_END", "光标跳到行尾", ACT_LINE_END),
+        ToolbarToolSpec("PREV_SENTENCE", "上一句", ACT_PREV_SENTENCE),
+        ToolbarToolSpec("NEXT_SENTENCE", "下一句", ACT_NEXT_SENTENCE),
+        ToolbarToolSpec("PREV_PARA", "上一段", ACT_PREV_PARA),
+        ToolbarToolSpec("NEXT_PARA", "下一段", ACT_NEXT_PARA),
+        ToolbarToolSpec("DOC_START", "光标跳到开头", ACT_DOC_START),
+        ToolbarToolSpec("DOC_END", "光标跳到结尾", ACT_DOC_END),
+        ToolbarToolSpec("EDIT_DEFAULT", "跳到开头结尾", ACT_DEFAULT),
+        ToolbarToolSpec("EDIT_SELECT_TEXT", "选择文本", ACT_SELECT_TEXT),
+        ToolbarToolSpec("DESELECT", "取消选择", ACT_DESELECT),
+        ToolbarToolSpec("SELECT_ALL", "全选", ACT_SELECT_ALL),
+        ToolbarToolSpec("COPY", "复制", ACT_COPY),
+        ToolbarToolSpec("CUT", "剪切", ACT_CUT),
+        ToolbarToolSpec("PASTE", "粘贴", ACT_PASTE),
+        ToolbarToolSpec("DELETE_LEFT", "删除", ACT_DELETE_LEFT),
+        ToolbarToolSpec("DELETE_RIGHT", "向后删除", ACT_DELETE_RIGHT),
+        ToolbarToolSpec("DELETE_PREV_SENTENCE", "删除上一句", ACT_DELETE_PREV_SENTENCE),
+        ToolbarToolSpec("DELETE_NEXT_SENTENCE", "删除下一句", ACT_DELETE_NEXT_SENTENCE),
+        ToolbarToolSpec("CLEAR_TEXT", "清空文本", ACT_CLEAR_TEXT),
+        ToolbarToolSpec("UNDO", "撤销", ACT_UNDO),
+        ToolbarToolSpec("ENTER", "换行", ACT_ENTER),
+        ToolbarToolSpec("READ_EDITOR", "朗读编辑框", ACT_READ_EDITOR),
+        ToolbarToolSpec("READ_LINE", "朗读当前行", ACT_READ_LINE),
+        ToolbarToolSpec("READ_SELECTION", "朗读选中文字", ACT_READ_SELECTION),
+        ToolbarToolSpec("CHAR_COUNT", "字符统计", ACT_CHAR_COUNT),
+        ToolbarToolSpec("HINT", "输入提示", ACT_HINT),
+        ToolbarToolSpec("PREV_CLIPBOARD", "上一个剪贴板", ACT_PREV_CLIPBOARD),
+        ToolbarToolSpec("NEXT_CLIPBOARD", "下一个剪贴板", ACT_NEXT_CLIPBOARD),
+        ToolbarToolSpec("PREV_PHRASE", "上一个常用语", ACT_PREV_PHRASE),
+        ToolbarToolSpec("NEXT_PHRASE", "下一个常用语", ACT_NEXT_PHRASE),
+        ToolbarToolSpec("HIDE_IME", "收起键盘", ACT_HIDE),
+        ToolbarToolSpec("TOGGLE_FULLSCREEN", "临时关闭上半屏", ACT_TOGGLE_FULLSCREEN),
+        ToolbarToolSpec("CLIPBOARD_COMMIT", "粘贴当前剪贴板条"),
+        ToolbarToolSpec("SWITCH_SCREEN", "切换上半屏模式", ACT_SWITCH_SCREEN),
+        ToolbarToolSpec("VOICE_TOGGLE", "语音输入开关", ACT_VOICE),
+        ToolbarToolSpec("SMART_ORGANIZE", "智能整理", ACT_SMART_ORGANIZE),
+        ToolbarToolSpec("PREV_OPTION", "上一个编辑菜单", ACT_PREV_OPTION),
+        ToolbarToolSpec("NEXT_OPTION", "下一个编辑菜单", ACT_NEXT_OPTION),
+        ToolbarToolSpec("RUN_OPTION", "执行编辑菜单", ACT_RUN_OPTION),
+        ToolbarToolSpec("PREV_CANDIDATE", "上一个候选词", ACT_PREV_CANDIDATE),
+        ToolbarToolSpec("NEXT_CANDIDATE", "下一个候选词", ACT_NEXT_CANDIDATE),
+        ToolbarToolSpec("COMMIT_CANDIDATE", "上屏候选词", ACT_COMMIT),
+        ToolbarToolSpec("CLEAR_CANDIDATE", "清空候选栏", ACT_CLEAR_CANDIDATE),
+        ToolbarToolSpec("TOGGLE_SINGLE_CANDIDATE", "切换单字候选", ACT_TOGGLE_SINGLE_CANDIDATE),
+        ToolbarToolSpec("BACK", "返回", ACT_BACK),
+        ToolbarToolSpec("MENU", "菜单", ACT_MENU),
+        ToolbarToolSpec("SYMBOL_KEYBOARD", "符号键盘", ACT_SYMBOL),
+        ToolbarToolSpec("ENGLISH_KEYBOARD", "英文键盘", ACT_ENGLISH),
+        ToolbarToolSpec("CHINESE_KEYBOARD", "中文键盘", ACT_CHINESE),
+        ToolbarToolSpec("NUMBER_KEYBOARD", "数字键盘", ACT_NUMBER),
+        ToolbarToolSpec("EDIT_PANEL", "编辑模式", ACT_EDIT_PANEL),
+        ToolbarToolSpec("EXECUTE_SEND", "执行发送", ACT_SEND),
+        ToolbarToolSpec("SEND_AND_HIDE", "发送并收起键盘", ACT_SEND_AND_HIDE),
+        ToolbarToolSpec("NATIVE_CLIPBOARD", "剪贴板", nativeKey = "btn_toolbar_clipboard", fallbackAct = ACT_CLIPBOARD),
+        ToolbarToolSpec("NATIVE_COMMON_PHRASE", "常用语", nativeKey = "btn_toolbar_common_phrase", fallbackAct = ACT_PHRASES),
+        ToolbarToolSpec("NATIVE_EMOJI", "表情", nativeKey = "btn_toolbar_emoji"),
+        ToolbarToolSpec("NATIVE_TRANSLATE", "翻译", nativeKey = "btn_toolbar_translate"),
+        ToolbarToolSpec("NATIVE_SELECT_BOARD", "切换键盘", nativeKey = "btn_toolbar_select_board"),
+        ToolbarToolSpec("NATIVE_HANS_HANT", "简繁切换", nativeKey = "btn_toolbar_hans_hant"),
+        ToolbarToolSpec("NATIVE_HANDWRITING_LOOKUP", "手写找字", nativeKey = "btn_toolbar_handwriting_lookup"),
+        ToolbarToolSpec("NATIVE_KEYBOARD_ADJUST", "调整键盘", nativeKey = "btn_toolbar_keyboard_adjust"),
+        ToolbarToolSpec("NATIVE_SUPER_ASSO", "超级联想", nativeKey = "btn_toolbar_super_asso"),
+        ToolbarToolSpec("NATIVE_VOICE_SEND", "说完即发", nativeKey = "btn_toolbar_voice_send"),
+        ToolbarToolSpec("NATIVE_ONE_HAND", "单手模式", nativeKey = "btn_toolbar_one_hand"),
+        ToolbarToolSpec("NATIVE_MOVE_CURSOR", "移动光标", nativeKey = "btn_toolbar_move_cursor"),
+        ToolbarToolSpec("NATIVE_VOICE", "语音条", nativeKey = "btn_speech_bar_single"),
+        ToolbarToolSpec("NATIVE_SEND", "发送", nativeKey = "btn_toolbar_send"),
+        ToolbarToolSpec("OPEN_SETTINGS", "无障碍设置"),
+        ToolbarToolSpec("READ_EDITOR_SPELLED", "逐字朗读编辑框"),
+        ToolbarToolSpec("TAB", "Tab"),
+        ToolbarToolSpec("PHRASE_COMMIT", "上屏当前常用语"),
+    )
+
+    /** 整行默认工具（左→右；切换芯片是宿主固有项、恒在末行最右，不在表里） */
+    val TOOLBAR_ROW_DEFAULT_KEYS: List<String> = listOf("UNDO", "HIDE_IME", "OPEN_SETTINGS")
+
+    fun toolbarToolSpec(key: String): ToolbarToolSpec? =
+        TOOLBAR_ROW_TOOLS.firstOrNull { it.key == key }
+
+    /** 解析工具表存串：空/全未知回默认三项（整行永不为空），未知丢弃、重复首赢 */
+    fun parseToolbarToolKeys(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return TOOLBAR_ROW_DEFAULT_KEYS
+        val out = LinkedHashSet<String>()
+        for (part in raw.split(',')) {
+            val key = part.trim()
+            if (toolbarToolSpec(key) != null) out.add(key)
+        }
+        return out.toList().ifEmpty { TOOLBAR_ROW_DEFAULT_KEYS }
+    }
+
+    fun serializeToolbarToolKeys(keys: List<String>): String = keys.joinToString(",")
+
+    /** 增/删一处：增附末尾，删整项去掉；删最后一个时拒绝（至少留一项） */
+    fun withToolbarToolKey(keys: List<String>, key: String, visible: Boolean): List<String> {
+        if (visible) return if (key in keys) keys else keys + key
+        if (keys.size <= 1 && key in keys) return keys
+        return keys - key
+    }
+
+    /** 换位（上移/下移）：越界无操作，原表不动 */
+    fun moveToolbarToolKey(keys: List<String>, fromIndex: Int, toIndex: Int): List<String> {
+        if (fromIndex !in keys.indices || toIndex !in keys.indices || fromIndex == toIndex) return keys
+        val out = keys.toMutableList()
+        val item = out.removeAt(fromIndex)
+        out.add(toIndex, item)
+        return out
+    }
+
     /**
      * 出厂默认手势：
      *
@@ -767,6 +906,8 @@ object ConfigSpec {
         StrItem("toolbarCustomOrder", "工具栏自定义顺序", "btn_toolbar_clipboard,btn_a11y_upper_gesture,btn_a11y_clear_text,btn_a11y_undo,btn_hide", Group.INTERNAL),
         // 编辑菜单的完整列表（上下滑切换的顺序），逗号分开的动作编号；空 = 用出厂默认
         StrItem(EDIT_OPTIONS_KEY, "编辑菜单", "", Group.GESTURE),
+        // 整行工具栏的工具表：逗号拼工具 key、顺序即行上顺序；空 = 默认三项
+        StrItem("toolbarTools", "工具栏工具", "", Group.GESTURE),
         // 按句移动的标点（自定义），逗号或换行分开；空 = 用默认（。，；？！.!? 和换行）
         StrItem("sentenceSymbols", "按句移动光标", "", Group.GESTURE),
     ) + intItems.filter { it.key.startsWith("sfx") }.map {

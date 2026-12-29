@@ -54,6 +54,7 @@ object ServiceHooks {
                     editorIdentity = identity
                 }
                 FullscreenMode.refresh("换输入框")
+                guarded("SwitchButton.sync.startInput") { SwitchButton.sync("换输入框") }
                 L.i("onStartInputView 应用=${ei?.packageName} 输入类型=0x${Integer.toHexString(ei?.inputType ?: 0)} 回车动作=0x${Integer.toHexString(ei?.imeOptions ?: 0)} 重启=${p.args[1]}")
             }))
         val integer = Int::class.javaPrimitiveType!!
@@ -73,7 +74,11 @@ object ServiceHooks {
         }))
         installHideHooks(cl)
         Hooker.method(c, "onComputeInsets", arrayOf(android.inputmethodservice.InputMethodService.Insets::class.java),
-            SafeHook("fullscreen.insets", after = { p -> FullscreenMode.onComputeInsets(p.args[0]) }))
+            SafeHook("fullscreen.insets", after = { p ->
+                FullscreenMode.onComputeInsets(p.args[0])
+                // 整行工具栏半屏下把行矩形并入触摸区域（上半屏生效时内部跳过）
+                guarded("SwitchButton.onComputeInsets") { SwitchButton.onComputeInsets(p.args[0]) }
+            }))
         Hooker.method(c, "onDestroy", arrayOf(), SafeHook("fullscreen.destroy", before = { p ->
             if (ViewA11yHooks.service !== p.thisObject) return@SafeHook
             endWindow("onDestroy")
@@ -96,6 +101,7 @@ object ServiceHooks {
             ClipboardNav.onKeyboardShown()
             PhraseNav.onKeyboardShown()
             FullscreenMode.onWindowShown()
+            guarded("SwitchButton.sync.shown") { SwitchButton.sync("键盘显示") }
             ReaderControl.sync()
             ModuleEntries.toolbar()
             if (FullscreenMode.wanted) {
@@ -179,6 +185,7 @@ object ServiceHooks {
         guarded("ReaderControl.hidden") { ReaderControl.hidden() }
         guarded("TatansBridge.onHidden") { TatansBridge.onHidden() }
         guarded("FullscreenMode.onWindowHidden") { FullscreenMode.onWindowHidden() }
+        guarded("SwitchButton.detach") { SwitchButton.detach(why) }
         guarded("EditOptions.reset") { EditOptions.reset() }
         guarded("EditActions.onWindowHidden") { EditActions.onWindowHidden() }
         guarded("ClipboardNav.onKeyboardHidden") { ClipboardNav.onKeyboardHidden() }
@@ -514,6 +521,7 @@ object ServiceHooks {
         TatansBridge.refresh("设置变化")
         A11yState.refresh("设置变化")
         FullscreenMode.refresh("设置变化")
+        guarded("SwitchButton.sync.config") { SwitchButton.sync("设置变化") }
         ModuleEntries.toolbar()
         ToolbarInject.refreshToolbar()
         Sound.onConfigChanged()

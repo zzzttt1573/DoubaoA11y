@@ -158,6 +158,11 @@ object KeyboardViewHooks {
                     if (v !== imeRoot) return@SafeHook
                     if (Config.b("logTouch") && ev.actionMasked != MotionEvent.ACTION_HOVER_MOVE)
                         L.i("根悬停 ${Fmt.action(ev.action)} x=${ev.x.toInt()} y=${ev.y.toInt()} t=${ev.eventTime}")
+                    // 整行工具栏在键盘顶边之上：悬停先 hit-test 芯片，命中归整行
+                    if (SwitchButton.onRootHover(v as View, ev)) {
+                        p.result = true
+                        return@SafeHook
+                    }
                     // 全屏输入：上半屏是模块的手势层，先交给它
                     if (FullscreenMode.onRootHover(v, ev)) {
                         p.result = true
@@ -212,9 +217,11 @@ object KeyboardViewHooks {
         A11yState.onChange { on -> if (on && isEmpty()) requestFullRedraw("模块启用") }
     }
 
-    private enum class Owner { NATIVE, KEYBOARD, FULLSCREEN, CONSUME }
+    private enum class Owner { NATIVE, KEYBOARD, FULLSCREEN, CONSUME, TOOLBAR }
     private class TouchStream(val root: View, val downTime: Long, var owner: Owner, val toolbarEditing: Boolean) {
         var voiceKeyboard: View? = null
+        /** Owner.TOOLBAR 时整串流转发到的芯片 */
+        var toolbarChip: View? = null
     }
     private var stream: TouchStream? = null
 
@@ -237,20 +244,25 @@ object KeyboardViewHooks {
                 FullscreenMode.cancelGesture()
             }
             val editing = CustomToolbar.editing()
+            // 整行工具栏芯片优先于手势/键盘/原生：DOWN 命中芯片，整串流归整行
+            val toolbarChip = if (editing) null else SwitchButton.hitChip(root, event)
             val owner = when {
                 editing -> Owner.NATIVE
+                toolbarChip != null -> Owner.TOOLBAR
                 FullscreenMode.active && FullscreenMode.wanted -> Owner.FULLSCREEN
                 VirtualKeys.touchMode -> Owner.KEYBOARD
                 else -> Owner.NATIVE
             }
             val next = TouchStream(root, event.downTime, owner, editing)
+            next.toolbarChip = toolbarChip
             stream = next
             val handled = try {
                 when {
-                    !editing && VirtualKeys.consumePendingDelete(root, event) -> {
+                    !editing && toolbarChip == null && VirtualKeys.consumePendingDelete(root, event) -> {
                         next.owner = Owner.CONSUME
                         true
                     }
+                    owner == Owner.TOOLBAR -> SwitchButton.forwardTouch(root, toolbarChip!!, event)
                     owner == Owner.FULLSCREEN -> FullscreenTouch.handleTouch(root, event)
                     owner == Owner.KEYBOARD -> VirtualKeys.onRootTouch(root, event)
                     else -> false
@@ -271,6 +283,7 @@ object KeyboardViewHooks {
                 Owner.NATIVE -> active.voiceKeyboard?.let { VirtualKeys.observeNativeSpace(it, event) }
                 Owner.KEYBOARD -> VirtualKeys.onRootTouch(root, event)
                 Owner.FULLSCREEN -> FullscreenTouch.handleTouch(root, event)
+                Owner.TOOLBAR -> active.toolbarChip?.let { SwitchButton.forwardTouch(root, it, event) }
                 Owner.CONSUME -> Unit
             }
         } catch (t: Throwable) {
