@@ -94,11 +94,14 @@ object NativeSettingsA11y {
             "com.bytedance.android.input.fragment.settings.v4", cl
         ) != null
         if (officialSettings) {
+            // 开关补名常装、按行判定（ours.10）：官方白名单 12 页已绑行不碰，
+            // 白名单外页（输入预测/智能输入等）裸开关补名字+状态
+            installSwitches()
             installCheckBoxes()
             installAssoEntries(cl)
             installCheckListLabeling(cl)
             installUnsupportedUnlock(cl)
-            L.i("官方设置页无障碍在场：只补复选缺口+解锁暂不支持行，不抢官方标签")
+            L.i("官方设置页无障碍在场：补白名单外开关名+复选缺口+解锁暂不支持行，不抢官方已绑行")
         } else {
             installMainPage(cl)
             installSwitches()
@@ -139,12 +142,16 @@ object NativeSettingsA11y {
     }
 
     private fun attachSwitchDelegate(sw: CompoundButton) {
+        // 官方已绑行不碰（名字+点后播报归官方 k6）；判定在挂之前，
+        // 官方迟绑时子开关已被官方隐藏，我方 delegate 不露面
+        if (!SettingsLabelPolicy.shouldAttachName(hasOfficialSupportedBinding(sw))) return
         if (!attached.add(sw)) return
         sw.accessibilityDelegate = object : View.AccessibilityDelegate() {
             override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
                 super.onInitializeAccessibilityNodeInfo(host, info)
                 try {
                     val cb = host as? CompoundButton ?: return
+                    if (!SettingsLabelPolicy.shouldAttachName(hasOfficialSupportedBinding(cb))) return
                     titleForToggle(cb)?.let { info.contentDescription = it }
                     info.isCheckable = true
                     info.isChecked = cb.isChecked
@@ -158,6 +165,7 @@ object NativeSettingsA11y {
 
     /** 控件自己的描述也写一份，读屏不重建节点时也能拿到 */
     private fun refreshSwitchFields(sw: CompoundButton) {
+        if (!SettingsLabelPolicy.shouldAttachName(hasOfficialSupportedBinding(sw))) return
         try {
             titleForToggle(sw)?.let { sw.contentDescription = it }
             if (Build.VERSION.SDK_INT >= 30) sw.stateDescription = switchState(sw.isChecked)
@@ -306,37 +314,51 @@ object NativeSettingsA11y {
             }))
     }
 
+    /** 联想三档行内的复选图归 attachAssoRow 单节点管，复选补名不叠第二套。 */
+    private fun isAssoEntryCheck(cb: View): Boolean {
+        if (entryName(cb) != "check_box") return false
+        val parent = cb.parent as? View ?: return false
+        val tv = findByEntryName(parent, "check_box_text") as? TextView ?: return false
+        return AssoEntryPolicy.labelFor(tv.text?.toString()) != null
+    }
+
     private fun attachCheckBox(cb: View) {
         try {
+            if (isAssoEntryCheck(cb)) return
             val target = checkTarget(cb)
+            // 官方已绑单选行不换 delegate（ours.10）：官方 b6 点后播报保留，
+            // 只补 setItems 后建、官方没绑的新行
+            if (!SettingsLabelPolicy.shouldAttachName(hasOfficialSupportedBinding(target)) ||
+                !SettingsLabelPolicy.shouldAttachName(hasOfficialSupportedBinding(cb))
+            ) return
             val label = checkLabel(cb, target)
             val radio = isRadioGroup(cb)
-            // 直写控件本身：读屏焦点落在复选图/整行时不靠节点重建也能读到名字
-            // （语音页单选列表此前只挂 Delegate，焦点停在无名图片上读不出）
-            val checked = checkState(cb)
+            // 只直写名字（稳定不变）；状态不直写副本、只靠 delegate 现读，
+            // delegate 被官方 restore 顶掉的间隙宁可无状态也不读旧值
             if (!label.isNullOrEmpty()) {
-                cb.contentDescription = label
-                if (target !== cb && target.contentDescription.isNullOrBlank()) {
+                if (target.contentDescription.isNullOrBlank()) {
                     target.contentDescription = label
                 }
             }
-            if (checked != null && Build.VERSION.SDK_INT >= 30) {
-                val st = SettingsLabelPolicy.checkState(checked, radio)
-                cb.stateDescription = st
-                if (target !== cb) target.stateDescription = st
+            if (Build.VERSION.SDK_INT >= 30) {
+                try {
+                    cb.stateDescription = null
+                    if (target !== cb) target.stateDescription = null
+                } catch (_: Throwable) {
+                }
             }
             try {
-                cb.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                // 去重：只留 target 一个可聚焦节点，复选图本身隐藏
+                if (target !== cb) {
+                    cb.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    if (Build.VERSION.SDK_INT >= 28) cb.isScreenReaderFocusable = false
+                }
                 target.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
                 target.isFocusable = true
-                if (Build.VERSION.SDK_INT >= 28) {
-                    target.isScreenReaderFocusable = true
-                    cb.isScreenReaderFocusable = true
-                }
+                if (Build.VERSION.SDK_INT >= 28) target.isScreenReaderFocusable = true
             } catch (_: Throwable) {
             }
             attachCheckDelegate(target, cb, label, radio)
-            if (target !== cb) attachCheckDelegate(cb, cb, label, radio)
         } catch (t: Throwable) {
             L.hookError("NativeSettingsA11y.attachCheckBox", t)
         }
@@ -356,6 +378,8 @@ object NativeSettingsA11y {
                     info.className = if (radio) "android.widget.RadioButton" else "android.widget.CheckBox"
                     info.isCheckable = true
                     info.isChecked = checked
+                    info.isClickable = true
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
                     if (Build.VERSION.SDK_INT >= 30) {
                         info.stateDescription =
                             SettingsLabelPolicy.checkState(checked, radio)
@@ -364,7 +388,52 @@ object NativeSettingsA11y {
                     L.hookError("NativeSettingsA11y.checkNode", t)
                 }
             }
+
+            override fun performAccessibilityAction(
+                host: View, action: Int, args: Bundle?,
+            ): Boolean {
+                if (action != AccessibilityNodeInfo.ACTION_CLICK) {
+                    return super.performAccessibilityAction(host, action, args)
+                }
+                val ok = dispatchCheckClick(host, cb)
+                // 点后播报监听跑完后的真值（官方 b6 被我方 delegate 顶掉时补这一嗓子）
+                host.post {
+                    val checked = checkState(cb) ?: return@post
+                    val live = checkLabel(cb, checkTarget(cb)) ?: label ?: return@post
+                    try {
+                        host.announceForAccessibility(
+                            SettingsLabelPolicy.checkAnnounce(live, checked, radio),
+                        )
+                    } catch (_: Throwable) {
+                    }
+                }
+                if (!ok) L.w("复选行点击无监听接住 label=$label")
+                return ok
+            }
         }
+    }
+
+    /** 复选行点击打真目标：整行/父容器谁有监听点谁，只点一个不双触发。 */
+    private fun dispatchCheckClick(host: View, cb: View): Boolean {
+        val candidates = ArrayList<View>()
+        candidates.add(host)
+        var p = cb.parent as? View
+        var depth = 0
+        while (p != null && depth < 4) {
+            if (p !in candidates) candidates.add(p)
+            p = p.parent as? View
+            depth++
+        }
+        if (cb !in candidates) candidates.add(cb)
+        for (c in candidates) {
+            try {
+                c.isEnabled = true
+                if (c.performClick()) return true
+            } catch (t: Throwable) {
+                L.hookError("NativeSettingsA11y.dispatchCheckClick", t)
+            }
+        }
+        return false
     }
 
     /** 读屏焦点停在哪：图片选择卡就是整张卡，其他是复选框的父容器（整行） */
@@ -412,13 +481,14 @@ object NativeSettingsA11y {
         for (i in 0 until list.childCount) {
             val row = list.getChildAt(i)
             val cb = findToggle(row) ?: continue
+            // 官方已绑行整行不碰（delegate/播报归官方）
+            if (!SettingsLabelPolicy.shouldAttachName(hasOfficialSupportedBinding(row))) continue
             attachCheckBox(cb)
-            // 行本身也直写（焦点可能停行根，不停复选图）
+            // 行本身只直写名字；状态靠 delegate 现读，不留旧副本
             val label = checkLabel(cb, row)
             if (!label.isNullOrEmpty()) row.contentDescription = label
-            val checked = checkState(cb)
-            if (checked != null && Build.VERSION.SDK_INT >= 30) {
-                row.stateDescription = SettingsLabelPolicy.checkState(checked, radio = true)
+            if (Build.VERSION.SDK_INT >= 30) {
+                try { row.stateDescription = null } catch (_: Throwable) {}
             }
             try {
                 row.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
@@ -481,6 +551,42 @@ object NativeSettingsA11y {
         if (v.id != View.NO_ID) v.resources.getResourceEntryName(v.id) else null
     } catch (_: Throwable) {
         null
+    }
+
+    /** 官方 Binding 挂在 host 上的 tag id（ime_accessibility_binding），查不到为 0。 */
+    private var bindingTagId = -1
+
+    private fun bindingTagOf(v: View): Any? {
+        if (bindingTagId < 0) {
+            bindingTagId = try {
+                v.resources.getIdentifier(
+                    "ime_accessibility_binding", "id", v.context.packageName,
+                )
+            } catch (_: Throwable) {
+                0
+            }
+        }
+        if (bindingTagId == 0) return null
+        return try { v.getTag(bindingTagId) } catch (_: Throwable) { null }
+    }
+
+    /**
+     * v 或近身祖先是否有官方「已支持」Binding（ours.10 按行判定）。
+     * 不支持 Binding（标签带暂不支持/已停用、或已在我方解锁表里）
+     * 不算已支持——那类行归解锁层，子项补名照常。
+     */
+    private fun hasOfficialSupportedBinding(v: View): Boolean {
+        var cur: View? = v
+        var depth = 0
+        while (cur != null && depth < 7) {
+            if (bindingTagOf(cur) != null && !unlocked.containsKey(cur)) {
+                val cd = cur.contentDescription?.toString().orEmpty()
+                if (!cd.contains("暂不支持设置") && !cd.contains("已停用")) return true
+            }
+            cur = cur.parent as? View
+            depth++
+        }
+        return false
     }
 
     // ---------------- 百分比滑块 ----------------
@@ -603,12 +709,26 @@ object NativeSettingsA11y {
         try {
             val root = XposedHelpers.callMethod(binding, "getRoot") as? View ?: return
             if (!on(root.context)) return
-            if (root in attached) return
             val labelView = findByEntryName(root, "check_box_text") as? TextView ?: return
             val label = AssoEntryPolicy.labelFor(labelView.text?.toString()) ?: return
             val cb = findByEntryName(root, "check_box") ?: return
-            if (!attached.add(root)) return
+            // 每次都重挂（官方不支持 Binding restore/重 apply 会清 delegate）；
+            // 去重：只留行根一个节点，复选图与文本子节点隐藏
+            attached.add(root)
             root.contentDescription = label
+            try {
+                root.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                root.isFocusable = true
+                root.isEnabled = true
+                if (Build.VERSION.SDK_INT >= 28) root.isScreenReaderFocusable = true
+                cb.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                labelView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                if (Build.VERSION.SDK_INT >= 28) {
+                    cb.isScreenReaderFocusable = false
+                    labelView.isScreenReaderFocusable = false
+                }
+            } catch (_: Throwable) {
+            }
             root.accessibilityDelegate = object : View.AccessibilityDelegate() {
                 override fun onInitializeAccessibilityNodeInfo(
                     host: View, info: AccessibilityNodeInfo
@@ -621,12 +741,37 @@ object NativeSettingsA11y {
                         info.className = "android.widget.RadioButton"
                         info.isCheckable = true
                         info.isChecked = checked
+                        info.isEnabled = true
+                        info.isClickable = true
+                        info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
                         if (Build.VERSION.SDK_INT >= 30) {
                             info.stateDescription = AssoEntryPolicy.stateText(checked)
                         }
                     } catch (t: Throwable) {
                         L.hookError("NativeSettingsA11y.assoNode", t)
                     }
+                }
+
+                override fun performAccessibilityAction(
+                    host: View, action: Int, args: Bundle?,
+                ): Boolean {
+                    if (action != AccessibilityNodeInfo.ACTION_CLICK) {
+                        return super.performAccessibilityAction(host, action, args)
+                    }
+                    host.isEnabled = true
+                    val ok = host.performClick()
+                    host.post {
+                        val checked = checkState(cb) ?: return@post
+                        val live = AssoEntryPolicy.labelFor(labelView.text?.toString()) ?: label
+                        try {
+                            host.announceForAccessibility(
+                                SettingsLabelPolicy.checkAnnounce(live, checked, radio = true),
+                            )
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    if (!ok) L.w("联想三档行点击无监听接住 label=$label")
+                    return ok
                 }
             }
             L.i("联想栏入口已补名：$label")
@@ -782,12 +927,36 @@ object NativeSettingsA11y {
         }
     }
 
+    /**
+     * 行内真 toggle：只认 VISIBLE 的开关/复选（ours.10）。
+     * 导航行埋的 GONE item_switch_button 无人赋值、默认值恒 false，
+     * 认它就会把假「已关闭」报出去——隐藏开关一律当不存在。
+     */
     private fun findToggle(root: View): View? {
-        if (root is CompoundButton || checkboxCls?.isInstance(root) == true) return root
+        if ((root is CompoundButton || checkboxCls?.isInstance(root) == true) &&
+            root.visibility == View.VISIBLE
+        ) return root
         if (root is ViewGroup) {
-            for (i in 0 until root.childCount) findToggle(root.getChildAt(i))?.let { return it }
+            for (i in 0 until root.childCount) {
+                val c = root.getChildAt(i)
+                if (c.visibility != View.VISIBLE) continue
+                findToggle(c)?.let { return it }
+            }
         }
         return null
+    }
+
+    private fun countVisibleToggles(root: View): Int {
+        var n = if ((root is CompoundButton || checkboxCls?.isInstance(root) == true) &&
+            root.visibility == View.VISIBLE
+        ) 1 else 0
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                val c = root.getChildAt(i)
+                if (c.visibility == View.VISIBLE) n += countVisibleToggles(c)
+            }
+        }
+        return n
     }
 
     private fun toggleChecked(toggle: View): Boolean? =
@@ -798,6 +967,7 @@ object NativeSettingsA11y {
         if (root is ViewGroup) {
             for (i in 0 until root.childCount) {
                 val c = root.getChildAt(i)
+                if (c.visibility != View.VISIBLE) continue
                 if (c.isClickable) n++
                 n += countClickableDescendants(c)
             }
@@ -805,14 +975,21 @@ object NativeSettingsA11y {
         return n
     }
 
-    // ---------------- 解锁官方「暂不支持设置」行（ours.6） ----------------
-    // 官方白名单外 13 行绑「××，暂不支持设置」且撤 ACTION_CLICK，
-    // :Setting 不压官方 Binding 故原样露出。按 SettingsUnlockPolicy 判定
-    // （标签后缀剥名覆盖无 id 版式行，已知 id 用行标题兜底）事后重绑
-    // delegate：正名 + 恢复点击（perform 时调行本体 performClick，
-    // 进子页走豆包原生点击路）。官方 Binding 在 attach/触摸探索变化时
-    // 会重 apply 覆盖，防覆盖三路：Binding update 后重扫宿主子树、
-    // 进页多时点重扫、节点生成/点击执行时末线拦截。
+    /** 解锁行实时分型（节点生成/点击时现算，显隐变化自动跟上）。 */
+    private fun unlockKind(host: View): SettingsUnlockPolicy.Kind =
+        SettingsUnlockPolicy.classify(
+            countVisibleToggles(host),
+            countClickableDescendants(host),
+        )
+
+    // ---------------- 解锁官方「暂不支持设置」行（ours.6，ours.10 分型） ----------------
+    // 官方白名单外行绑「××，暂不支持设置」且撤 ACTION_CLICK，整棵子树
+    // 每帧禁用。ours.10 按分型解锁：导航行只报正名不报状态（隐藏开关
+    // 默认值是假状态）、开关行报真状态且点击打开关本体、容器行只报
+    // 名字子项各自成节点；点后 post 读真值播报。官方不支持 Binding
+    // 在 update 前置中和（invoke restore 撤销子树禁用+跳过 apply），
+    // 只对解锁 host 生效。防覆盖：进页多时点重扫、行 attach 即解锁、
+    // 节点生成/点击末线拦截与 delegate 同口径。
 
     /** 已解锁行 -> 正名；官方覆盖 delegate 后靠它认回重绑（弱引用随页面释放）。 */
     private val unlocked: MutableMap<View, String> =
@@ -840,7 +1017,8 @@ object NativeSettingsA11y {
             Hooker.method(base, "onViewCreated", arrayOf(View::class.java, Bundle::class.java), hook)
             Hooker.method(base, "onResume", emptyArray(), hook)
         }
-        // 官方 Binding update 后重扫宿主子树（restore/重 apply 抹掉的补回来）
+        // 官方 Binding update：解锁 host 前置中和（restore 撤销子树禁用
+        // 并跳过本次 apply），其余 host 后置重扫补回被抹的解锁 delegate
         Hooker.findClassQuiet(
             "com.bytedance.common_biz.ui.accessibility.ImeAccessibility\$Binding", cl
         )?.let { binding ->
@@ -851,16 +1029,41 @@ object NativeSettingsA11y {
                 )
             }
             if (update != null) {
-                Hooker.hookMember(update, SafeHook("NativeSettingsA11y.unlockRelabel", after = { p ->
-                    val host = try {
-                        XposedHelpers.getObjectField(p.thisObject, "a") as? View
-                    } catch (_: Throwable) { null } ?: return@SafeHook
-                    if (on(host.context)) host.post { sweepUnlock(host) }
-                }))
+                val restoreField = binding.declaredFields.singleOrNull {
+                    OfficialA11ySuppressorPolicy.isRestoreFieldType(it.type.name)
+                }?.apply { isAccessible = true }
+                Hooker.hookMember(update, SafeHook(
+                    "NativeSettingsA11y.unlockBinding",
+                    before = { p ->
+                        val host = bindingHost(p.thisObject) ?: return@SafeHook
+                        if (!on(host.context) || !isUnlockHost(host)) return@SafeHook
+                        // 先 invoke restore 撤销已禁用状态，再跳过 apply；
+                        // 只对解锁 host，不动其他官方行
+                        invokeRestore(p.thisObject, restoreField)
+                        p.result = null
+                        val label = unlocked[host] ?: unlockLabelFor(host)
+                        if (label != null) {
+                            host.post { if (on(host.context)) applyUnlock(host, label) }
+                        }
+                    },
+                    after = { p ->
+                        if (p.result != null || p.throwable != null) return@SafeHook
+                        val host = bindingHost(p.thisObject) ?: return@SafeHook
+                        if (on(host.context)) host.post { sweepUnlock(host) }
+                    },
+                ))
             }
         }
-        // 末线一：节点生成时若官方标签又冒出来，当场剥名+恢复点击动作，
-        // 并排队重绑 delegate（本次节点已修正，下次走我方 delegate）。
+        // 迟到行：attach 时若已是解锁行立即解锁，不等进页重扫时点
+        Hooker.method(View::class.java, "onAttachedToWindow", emptyArray(),
+            SafeHook("NativeSettingsA11y.unlockAttach", after = { p ->
+                val v = p.thisObject as? View ?: return@SafeHook
+                if (!on(v.context)) return@SafeHook
+                val label = unlocked[v] ?: unlockLabelFor(v) ?: return@SafeHook
+                v.post { if (on(v.context)) applyUnlock(v, label) }
+            }))
+        // 末线一：节点生成时若官方标签又冒出来，当场按同一分型修正
+        // （导航无状态、开关真状态、容器无点击），并排队重绑 delegate。
         Hooker.method(View::class.java, "onInitializeAccessibilityNodeInfo",
             arrayOf(AccessibilityNodeInfo::class.java),
             SafeHook("NativeSettingsA11y.unlockNode", after = { p ->
@@ -871,27 +1074,71 @@ object NativeSettingsA11y {
                 if (!on(v.context)) return@SafeHook
                 val label = SettingsUnlockPolicy.unlockLabel(entryName(v), cd, null)
                     ?: return@SafeHook
-                info.contentDescription = label
-                info.isEnabled = true
-                info.isClickable = true
-                info.isFocusable = true
-                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
+                describeUnlockNode(v, info, label)
                 unlocked[v] = label
                 v.post { if (on(v.context)) applyUnlock(v, label) }
             }))
-        // 末线二：官方 delegate 还在时双击执行被它吞掉，点击直达行本体。
+        // 末线二：官方 delegate 还在时双击被它吞掉，点击走同一 dispatch
+        // （开关打开关本体+播报、导航点行本体），before 设 result 短路原方法。
         Hooker.method(View::class.java, "performAccessibilityAction",
             arrayOf(Int::class.javaPrimitiveType!!, Bundle::class.java),
             SafeHook("NativeSettingsA11y.unlockClick", before = { p ->
                 if ((p.args[0] as? Int) != AccessibilityNodeInfo.ACTION_CLICK) return@SafeHook
                 val v = p.thisObject as? View ?: return@SafeHook
-                val known = unlocked.containsKey(v) ||
-                    v.contentDescription?.toString()?.let { it.contains("暂不支持设置") || it.contains("已停用") } == true
-                if (!known || !on(v.context)) return@SafeHook
-                // 我方 delegate 在场时它自己会处理；这里只兜官方 delegate 覆盖的情形，
-                // 两路都调 performClick 不会双触发（before 设 result 即短路原方法）。
-                p.result = v.performClick()
+                val label = unlocked[v]
+                    ?: v.contentDescription?.toString()
+                        ?.takeIf { it.contains("暂不支持设置") || it.contains("已停用") }
+                        ?.let { SettingsUnlockPolicy.unlockLabel(entryName(v), it, null) }
+                    ?: return@SafeHook
+                if (!on(v.context)) return@SafeHook
+                p.result = dispatchUnlockClick(v, label)
             }))
+    }
+
+    private fun bindingHost(binding: Any): View? = try {
+        XposedHelpers.getObjectField(binding, "a") as? View
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun invokeRestore(binding: Any, restoreField: java.lang.reflect.Field?) {
+        if (restoreField == null) return
+        try {
+            val restore = restoreField.get(binding) ?: return
+            restore.javaClass.getMethod("invoke").invoke(restore)
+            restoreField.set(binding, null)
+        } catch (t: Throwable) {
+            L.hookError("NativeSettingsA11y.bindingRestore", t)
+        }
+    }
+
+    /** 已解锁、已知解锁 id、或标签带不支持后缀的行。 */
+    private fun isUnlockHost(v: View): Boolean =
+        unlocked.containsKey(v) || SettingsUnlockPolicy.isUnlockId(entryName(v)) ||
+            v.contentDescription?.toString()?.let {
+                it.contains("暂不支持设置") || it.contains("已停用")
+            } == true
+
+    private fun unlockLabelFor(v: View): String? {
+        val title = if (SettingsUnlockPolicy.isUnlockId(entryName(v))) {
+            rowTitle(v, null) ?: firstText(v, null)
+        } else null
+        return SettingsUnlockPolicy.unlockLabel(
+            entryName(v), v.contentDescription?.toString(), title,
+        )
+    }
+
+    /**
+     * 主动中和已 apply 的不支持 Binding：从 host tag 取 Binding，
+     * invoke restore 撤销每帧子树禁用与子节点隐藏。须在 applyUnlock
+     * 写我方 delegate/important 之前调。
+     */
+    private fun neutralizeUnsupportedBinding(host: View) {
+        val binding = bindingTagOf(host) ?: return
+        val restoreField = binding.javaClass.declaredFields.singleOrNull {
+            OfficialA11ySuppressorPolicy.isRestoreFieldType(it.type.name)
+        }?.apply { isAccessible = true } ?: return
+        invokeRestore(binding, restoreField)
     }
 
     private fun sweepUnlock(root: View) {
@@ -903,28 +1150,168 @@ object NativeSettingsA11y {
     }
 
     private fun sweepUnlockView(v: View) {
-        val id = entryName(v)
-        val known = unlocked[v]
-        val title = if (known == null && SettingsUnlockPolicy.isUnlockId(id)) {
-            rowTitle(v, null) ?: firstText(v, null)
-        } else null
-        val label = known ?: SettingsUnlockPolicy.unlockLabel(
-            id, v.contentDescription?.toString(), title,
-        )
+        val label = unlocked[v] ?: unlockLabelFor(v)
         if (label != null) applyUnlock(v, label)
         if (v is ViewGroup) {
             for (i in 0 until v.childCount) sweepUnlockView(v.getChildAt(i))
         }
     }
 
+    /** 解锁节点统一描述：delegate 与末线节点同口径，不再三态轮换。 */
+    private fun describeUnlockNode(host: View, info: AccessibilityNodeInfo, label: String) {
+        val kind = unlockKind(host)
+        info.contentDescription = label
+        info.isEnabled = true
+        info.isFocusable = true
+        when (kind) {
+            SettingsUnlockPolicy.Kind.NAV -> {
+                info.isClickable = true
+                info.isCheckable = false
+                if (Build.VERSION.SDK_INT >= 30) info.stateDescription = null
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
+            }
+            SettingsUnlockPolicy.Kind.SWITCH -> {
+                info.isClickable = true
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
+                val toggle = findToggle(host)
+                val checked = toggle?.let { toggleChecked(it) }
+                if (toggle != null && checked != null) {
+                    info.className = if (toggle is CompoundButton) {
+                        "android.widget.Switch"
+                    } else {
+                        "android.widget.RadioButton"
+                    }
+                    info.isCheckable = true
+                    info.isChecked = checked
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        info.stateDescription = if (toggle is CompoundButton) {
+                            SettingsLabelPolicy.switchState(checked)
+                        } else {
+                            SettingsLabelPolicy.checkState(checked, radio = true)
+                        }
+                    }
+                } else {
+                    info.isCheckable = false
+                    if (Build.VERSION.SDK_INT >= 30) info.stateDescription = null
+                }
+            }
+            SettingsUnlockPolicy.Kind.CONTAINER -> {
+                // 容器只报名字：不报状态、不冒充开关、不设点击，子项各自成节点
+                info.isClickable = false
+                info.isCheckable = false
+                if (Build.VERSION.SDK_INT >= 30) info.stateDescription = null
+            }
+        }
+    }
+
+    /**
+     * 解锁点击打真目标+点后播报真值：开关型打开关本体（toggle+业务
+     * 监听全走原生路，含确认窗/派生重算），导航型点行本体，容器型
+     * 不设点击。开关型无论值变没变都 post 读真值播报；发送后联想被
+     * 智能联想总开关压住时附注原因。失败记日志不静默。
+     */
+    private fun dispatchUnlockClick(host: View, label: String): Boolean {
+        val kind = unlockKind(host)
+        val result = when (kind) {
+            SettingsUnlockPolicy.Kind.SWITCH -> {
+                val toggle = findToggle(host)
+                if (toggle == null) {
+                    L.w("解锁开关行找不到可见开关 label=$label id=${entryName(host)}")
+                    false
+                } else if (!toggle.isEnabled) {
+                    // 官方有意禁用（如发送后联想被总开关压住）：不强行启用，
+                    // 点后播报当前真值+附注原因
+                    false
+                } else {
+                    try {
+                        if (toggle is CompoundButton) {
+                            // 开关本体 performClick 先 toggle 再跑监听；
+                            // 返回 false 也可能已切换，绝不再点行本体防切回
+                            toggle.performClick()
+                        } else {
+                            // 自绘复选行监听在行本体（如版式选择），先点行
+                            host.isEnabled = true
+                            host.performClick() || toggle.performClick()
+                        }
+                    } catch (t: Throwable) {
+                        L.hookError("NativeSettingsA11y.unlockToggleClick", t)
+                        false
+                    }
+                }
+            }
+            SettingsUnlockPolicy.Kind.NAV -> {
+                try {
+                    host.isEnabled = true
+                    host.performClick()
+                } catch (t: Throwable) {
+                    L.hookError("NativeSettingsA11y.unlockNavClick", t)
+                    false
+                }
+            }
+            SettingsUnlockPolicy.Kind.CONTAINER -> false
+        }
+        L.i("解锁行点击 dispatch label=$label kind=$kind result=$result id=${entryName(host) ?: "无"}")
+        if (kind == SettingsUnlockPolicy.Kind.SWITCH) {
+            host.post {
+                val toggle = findToggle(host) ?: return@post
+                val checked = toggleChecked(toggle) ?: return@post
+                val note = if (!checked && isSendAssocSuppressed(host)) {
+                    "智能联想未开启"
+                } else null
+                try {
+                    host.announceForAccessibility(
+                        SettingsUnlockPolicy.announceText(
+                            label, checked,
+                            isSwitch = toggle is CompoundButton,
+                            suppressedNote = note,
+                        ),
+                    )
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        return result
+    }
+
+    /** 发送后联想行在智能联想总开关关时被派生压成关（真值附注用）。 */
+    private fun isSendAssocSuppressed(host: View): Boolean {
+        if (entryName(host) != "send_association_item") return false
+        val master = findById(host.rootView ?: host, "intelligent_association_item")
+            ?: return false
+        val toggle = findToggle(master) ?: return false
+        return toggleChecked(toggle) == false
+    }
+
     private fun applyUnlock(v: View, label: String) {
         unlocked[v] = label
+        // 先中和不支持 Binding 的子树禁用，再写我方 delegate/important，
+        // 否则下一帧 preDraw 把 enabled/clickable 打回 false
+        neutralizeUnsupportedBinding(v)
+        val kind = unlockKind(v)
         try {
             v.contentDescription = label
             v.isEnabled = true
             v.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             v.isFocusable = true
             if (Build.VERSION.SDK_INT >= 28) v.isScreenReaderFocusable = true
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) {
+                    val c = v.getChildAt(i)
+                    when (kind) {
+                        // 导航/开关行只留行节点，子节点隐藏防双节点
+                        SettingsUnlockPolicy.Kind.NAV,
+                        SettingsUnlockPolicy.Kind.SWITCH ->
+                            c.importantForAccessibility =
+                                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                        // 容器放行子项节点，只隐藏纯文本子节点
+                        SettingsUnlockPolicy.Kind.CONTAINER ->
+                            if (c is TextView && c !is CompoundButton) {
+                                c.importantForAccessibility =
+                                    View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                            }
+                    }
+                }
+            }
         } catch (_: Throwable) {
         }
         // 每次都重挂：官方重 apply 会换掉 delegate，守卫挡重挂正是 ours.3 教训。
@@ -932,25 +1319,7 @@ object NativeSettingsA11y {
             override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
                 super.onInitializeAccessibilityNodeInfo(host, info)
                 try {
-                    info.contentDescription = unlocked[host] ?: label
-                    info.isEnabled = true
-                    info.isClickable = true
-                    info.isFocusable = true
-                    info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
-                    // 行内带开关的（如短信权限）状态一并报，不因换 delegate 丢状态
-                    val toggle = findToggle(host)
-                    val checked = toggle?.let { toggleChecked(it) }
-                    if (toggle != null && checked != null) {
-                        info.isCheckable = true
-                        info.isChecked = checked
-                        if (Build.VERSION.SDK_INT >= 30) {
-                            info.stateDescription = if (toggle is CompoundButton) {
-                                SettingsLabelPolicy.switchState(checked)
-                            } else {
-                                SettingsLabelPolicy.checkState(checked, radio = true)
-                            }
-                        }
-                    }
+                    describeUnlockNode(host, info, unlocked[host] ?: label)
                 } catch (t: Throwable) {
                     L.hookError("NativeSettingsA11y.unlockNodeInfo", t)
                 }
@@ -960,13 +1329,13 @@ object NativeSettingsA11y {
                 host: View, action: Int, args: Bundle?,
             ): Boolean {
                 if (action == AccessibilityNodeInfo.ACTION_CLICK) {
-                    return host.performClick()
+                    return dispatchUnlockClick(host, unlocked[host] ?: label)
                 }
                 return super.performAccessibilityAction(host, action, args)
             }
         }
-        if (unlockLogged.add("${entryName(v) ?: "?"}:$label")) {
-            L.i("设置页暂不支持行已解锁：$label（id=${entryName(v) ?: "无"}）")
+        if (unlockLogged.add("${entryName(v) ?: "?"}:$label:$kind")) {
+            L.i("设置页暂不支持行已解锁：$label kind=$kind（id=${entryName(v) ?: "无"}）")
         }
     }
 }

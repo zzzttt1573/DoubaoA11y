@@ -624,6 +624,8 @@ class SettingsActivity : Activity() {
 
     private fun switch(item: ConfigSpec.Item, onChange: ((Boolean) -> Unit)? = null) = Switch(this).apply {
         text = item.label
+        // 双报收敛（ours.10）：点后只留带名字的 announce，stateDescription 置空
+        if (android.os.Build.VERSION.SDK_INT >= 30) stateDescription = ""
         isChecked = prefs.getBoolean(item.key, item.default)
         setPadding(0, pad / 2, 0, pad / 2)
         setOnCheckedChangeListener { view, checked ->

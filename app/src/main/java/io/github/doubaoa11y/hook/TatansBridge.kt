@@ -459,7 +459,10 @@ object TatansBridge {
 
     /** 读屏焦点界面开着时不穿透（这些界面要用读屏焦点浏览） */
     private fun readerPanelOpen(): Boolean {
-        val open = CustomToolbar.editing() || imeRoot()?.let { Panels.find(it) } != null
+        // 超级联想面板开时撤穿透（ours.10 桥联想门）：面板顶替键盘板区，
+        // 不撤穿透天坦会在键盘区矩形内穿透、面板控件摸不到
+        val open = CustomToolbar.editing() || SuperAssocAnnounce.isOpen() ||
+            imeRoot()?.let { Panels.find(it) } != null
         lastKnownPanelOpen = open
         return open
     }
@@ -467,7 +470,8 @@ object TatansBridge {
     fun panelOpen(): Boolean = try { readerPanelOpen() } catch (_: Throwable) { false }
 
     /** ACTION_MOVE 热路径使用：结合布局更新缓存与活跃面板引用，避免每次移动全树 DFS */
-    fun panelOpenFast(): Boolean = lastKnownPanelOpen || CustomToolbar.editing() || Panels.active() != null
+    fun panelOpenFast(): Boolean = lastKnownPanelOpen || CustomToolbar.editing() ||
+        SuperAssocAnnounce.isOpen() || Panels.active() != null
 
     fun clearPassThrough(why: String) {
         if (remote != null || viaProxy) {
@@ -514,7 +518,8 @@ object TatansBridge {
                 val loc = IntArray(2)
                 area.getLocationOnScreen(loc)
                 want.set(loc[0], loc[1], loc[0] + area.width, loc[1] + area.height)
-                // 工具栏上方（翻译栏、超级联想）用读屏焦点，不穿透：穿透从工具栏上边开始
+                // 工具栏上方（翻译栏）用读屏焦点，不穿透：穿透从工具栏上边开始。
+                // 超级联想面板在工具栏下方顶替板区、走摸读路，靠 readerPanelOpen 联想门撤穿透
                 root?.let { VirtualKeys.toolbarTop(it) }?.let { top ->
                     if (top > want.top && top < want.bottom) want.top = top
                 }

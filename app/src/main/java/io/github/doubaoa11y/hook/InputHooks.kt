@@ -51,8 +51,9 @@ object InputHooks {
     /**
      * 豆包键盘里自带编辑框的输入连接：超级联想的指令框打开时，打字和语音写给它，
      * 不经过 getCurrentInputConnection，要按类名单独 hook（说完再上屏才管得到）。
-     * 1.5.11 起统一抽到基类 InternalEditorEditText.onCreateInputConnection，动态挂接返回实例的类；
-     * 旧版本继续按 InputConnection 子类校验后兜底 hook。
+     * 1.5.9 起统一抽到基类 InternalEditorEditText.onCreateInputConnection（主路），
+     * 动态挂接返回实例的类；SuperAssociationEditText$b 在 1.5.9 起是 lambda、
+     * 靠类型校验静默跳过，留作 1.5.7 及更旧版兜底（那时它确是面板 IC）。
      */
     private val innerEditorViews = listOf(
         "com.bytedance.android.input.keyboard.internaleditor.InternalEditorEditText",

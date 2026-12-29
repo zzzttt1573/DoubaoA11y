@@ -9,8 +9,8 @@ package io.github.doubaoa11y
  */
 object ConfigSpec {
     /** 模块自己的版本（build.gradle.kts 从这里读） */
-    const val MODULE_VERSION_CODE = 71
-    const val MODULE_VERSION_NAME = "3.3.5-ours.9"
+    const val MODULE_VERSION_CODE = 72
+    const val MODULE_VERSION_NAME = "3.3.5-ours.10"
 
     const val TARGET_PACKAGE = "com.bytedance.android.doubaoime"
     /** 已适配的豆包版本：版本号 -> 版本名 */
@@ -147,6 +147,10 @@ object ConfigSpec {
             "提示：连续按下删除、左移、右移等按键时只读第一次，避免打断候选词或删除朗读"),
         Item("speakVoiceCommit", "语音输入上屏时朗读", true, Group.CANDIDATE,
             "提示：如果出现朗读两遍的情况，说明读屏与输入法都在朗读，请关闭此开关，让朗读交给读屏。"),
+        // 超级联想播报（ours.10 搬旧模块丙项）：默认关，关掉零介入；
+        // 关闭映射与天坦桥联想门不随此开关（行为正确性件）
+        Item("superAssocSpeak", "超级联想播报", false, Group.CANDIDATE,
+            "提示：打开后，超级联想候选到达时播报条数，点选上屏后播报已上屏内容。"),
         // 震动
         Item("touchVibrate", "触摸震动", true, Group.VIBRATE),
         // 全屏手势（这些只影响全屏输入，半屏输入、标准输入一条都不读）

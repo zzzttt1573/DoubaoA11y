@@ -40,4 +40,16 @@ class SettingsLabelPolicyTest {
         assertTrue(SettingsLabelPolicy.isLeafRow(clickableDescendantCount = 0, hasToggle = false))
         assertTrue(SettingsLabelPolicy.isLeafRow(clickableDescendantCount = 1, hasToggle = true))
     }
+
+    @Test fun officialBoundRowsAreNotRelabeled() {
+        assertFalse(SettingsLabelPolicy.shouldAttachName(hasOfficialBinding = true))
+        assertTrue(SettingsLabelPolicy.shouldAttachName(hasOfficialBinding = false))
+    }
+
+    @Test fun announceTextUnified() {
+        assertEquals("输入预测，已开启", SettingsLabelPolicy.switchAnnounce("输入预测", true))
+        assertEquals("输入预测，已关闭", SettingsLabelPolicy.switchAnnounce("输入预测", false))
+        assertEquals("口水词去除，保留原文，已选中", SettingsLabelPolicy.checkAnnounce("口水词去除，保留原文", true, radio = true))
+        assertEquals("某选项，未勾选", SettingsLabelPolicy.checkAnnounce("某选项", false, radio = false))
+    }
 }

@@ -108,6 +108,7 @@ class WordsPage(private val act: SettingsActivity) {
         root.addView(add)
         val onlyCustom = Switch(act).apply {
             text = "只显示自定义的字"
+            if (android.os.Build.VERSION.SDK_INT >= 30) stateDescription = ""
             setPadding(0, pad / 2, 0, pad / 2)
         }
         root.addView(onlyCustom, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))

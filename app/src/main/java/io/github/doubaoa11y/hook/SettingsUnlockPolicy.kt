@@ -36,7 +36,58 @@ object SettingsUnlockPolicy {
         "iv_right",
         // 版式选择：手写/笔画/五笔（设置页与向导共用 id 时命中；无 id 时靠标签后缀）
         "select_board_hand", "select_board_stroke", "select_board_wubi",
+        // 子页同类不支持行（ours.10 深挖逐项：智能联想三行+联想栏卡、
+        // 辅助输入四开关、键盘布局/按键反馈/语音子页开关与选择行）。
+        // 后缀剥名本可覆盖，写进表是为官方覆盖后靠 id+标题重绑、
+        // 以及 Binding update 前置中和时认得出（那时标签还没写上）。
+        "intelligent_association_item", "bar_entries_card", "send_association_item",
+        "enable_letter_digit_space", "english_auto_space",
+        "enable_first_letter_capitalization", "enable_double_click_space",
+        "key_feedback_response_speed", "key_feedback_repose_container",
+        "key_enable_26key_bubble",
+        "toolbox_style_settings_item", "kbd_pinyin_location_item",
+        "settings_image_entrance_custom_symbol",
+        "enable_key_fusiyin_list_item", "enable_key_enter_list_item",
+        "offline_download_item", "enable_offline_asr_item", "enable_switch_cell_item",
     )
+
+    /**
+     * 解锁行分型（ours.10 根治假状态）：导航行行内埋着 GONE 的
+     * item_switch_button 且无人赋值，旧版把它的默认值 false 报成
+     * 「已关闭」，外面恒关闭、里面真开启。分型只认可见 toggle：
+     *  - SWITCH：恰一个可见开关/复选且可点子项不多，报真状态、
+     *    点击打开关本体；
+     *  - CONTAINER：多个 toggle 或多个可点子项（如联想栏卡＝总开关
+     *    +三档选项），容器只报名字不报状态、不冒充开关，子项各自成节点；
+     *  - NAV：其余入口行，只报正名+可点击，绝不报状态。
+     */
+    enum class Kind { NAV, SWITCH, CONTAINER }
+
+    fun classify(visibleToggleCount: Int, clickableDescendantCount: Int): Kind = when {
+        visibleToggleCount >= 2 || clickableDescendantCount >= 3 -> Kind.CONTAINER
+        visibleToggleCount == 1 -> Kind.SWITCH
+        clickableDescendantCount >= 2 -> Kind.CONTAINER
+        else -> Kind.NAV
+    }
+
+    fun reportsState(kind: Kind): Boolean = kind == Kind.SWITCH
+
+    /**
+     * 解锁开关行点后播报：读监听跑完后的真值报，值没变也报当前值
+     * （让用户知道没生效/被压制）。[suppressedNote] 如发送后联想被
+     * 智能联想总开关压住时附注原因。
+     */
+    fun announceText(
+        label: String,
+        checked: Boolean,
+        isSwitch: Boolean,
+        suppressedNote: String? = null,
+    ): String {
+        val state = if (isSwitch) SettingsLabelPolicy.switchState(checked)
+        else SettingsLabelPolicy.checkState(checked, radio = true)
+        val base = "$label，$state"
+        return if (suppressedNote.isNullOrBlank()) base else "$base（$suppressedNote）"
+    }
 
     fun isUnlockId(idName: String?): Boolean =
         idName != null && idName !in EXCLUDED_IDS && idName in UNLOCK_IDS

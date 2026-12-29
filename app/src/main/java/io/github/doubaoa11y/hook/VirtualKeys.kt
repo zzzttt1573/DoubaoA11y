@@ -279,7 +279,8 @@ object VirtualKeys {
     val keepFocus: Boolean get() = Config.b("keepFocus") && Config.i("typeMode") != io.github.doubaoa11y.ConfigSpec.TYPE_DOUBLE_TAP
 
     // ---------------- 工具栏上方：交给读屏焦点 ----------------
-    // 翻译栏、超级联想这类在工具栏上方的界面用读屏焦点操作（摸到读、双击执行），不用摸读抬手。
+    // 翻译栏这类在工具栏上方的界面用读屏焦点操作（摸到读、双击执行），不用摸读抬手。
+    // 超级联想面板在工具栏下方顶替键盘板区，走本文件摸读抬手路（标题行左段关闭映射在此）。
     // 只在焦点保留模式、触摸浏览开着时这样做：触摸浏览关着时读屏没有焦点，照旧摸读。
 
     private val focusAbove: Boolean get() = keepFocus && A11yState.active
@@ -489,7 +490,11 @@ object VirtualKeys {
     // ---------------- 焦点保留模式：整个键盘窗口统一接管 ----------------
 
     /** 手指下面的东西：自绘键盘上的一个键，或者一个 Java 控件（候选词、工具栏按钮） */
-    private class Target(val kb: View?, val key: Key?, val view: View?, val name: String) {
+    private class Target(
+        val kb: View?, val key: Key?, val view: View?, val name: String,
+        /** 自定义抬手动作（超级联想标题行左段关闭转调）；返回 false 回退 tapView 点 view 本人 */
+        val action: (() -> Boolean)? = null,
+    ) {
         val editor = Candidates.editorSessionSeq
         val snapshot = Candidates.snapshotSeq
         fun same(o: Target?): Boolean = o != null &&
@@ -542,7 +547,7 @@ object VirtualKeys {
             exploredTarget = false
         }
         if (inFocusArea(root, ry)) {
-            // 工具栏上方（翻译栏、超级联想）：交给读屏焦点，模块不读、抬手不输入
+            // 工具栏上方（翻译栏）：交给读屏焦点，模块不读、抬手不输入
             if (current != null) L.i("手指到了工具栏上方，交给读屏")
             cancelHold()
             current = null
@@ -603,6 +608,18 @@ object VirtualKeys {
                         tap(c.kb, c.key)
                     } else if (c.view != null) {
                         L.i("抬手点击「${c.name}」 ${c.view.javaClass.simpleName}")
+                        val acted = c.action?.let { act ->
+                            try { act() } catch (t: Throwable) {
+                                L.hookError("VirtualKeys.targetAction", t); false
+                            }
+                        } ?: false
+                        if (acted) {
+                            Panels.focusIfOpened(root)
+                        } else if (c.action != null) {
+                            // 转调没关掉（形状未命中/焦点门空转）：回退点真按钮
+                            tapView(root, c.view)
+                            Panels.focusIfOpened(root)
+                        } else {
                         val item = candidateItem(root, c.view)
                         val word = if (item != null && Candidates.hasVisibleCandidates()) {
                             Candidates.current.singleOrNull { it.isNotBlank() && containsExactText(item, it) }
@@ -613,6 +630,7 @@ object VirtualKeys {
                         } else {
                             tapView(root, c.view)
                             Panels.focusIfOpened(root)
+                        }
                         }
                     }
                 }
@@ -888,8 +906,38 @@ object VirtualKeys {
         if (v is android.view.ViewGroup) {
             onlyClickableChild(v)?.let { v = it }
         }
+        assocCloseTarget(v, rx)?.let { return it }
         val name = ViewA11yHooks.spokenName(v) ?: return null
         return Target(null, null, v, name)
+    }
+
+    /**
+     * 超级联想标题行左段关闭映射（ours.10 丁项）：关闭 ImageView 只有
+     * 30dp、被铺满整行的标题 TextView 在听感上盖死。命中标题且落点在
+     * 行左 15% 时，目标改报「关闭超级联想」，抬手转调官方拆除
+     * （SuperAssocAnnounce.dismiss，失败回退 tapView 点真按钮）。
+     * 认领逐字核对：标题文本、同行关闭图标描述、行属面板类。
+     */
+    private fun assocCloseTarget(v: View, rx: Float): Target? {
+        if (!Config.b("moduleOn")) return null
+        val tv = v as? android.widget.TextView ?: return null
+        if (!AssocClosePolicy.isTitleText(tv.text)) return null
+        val row = tv.parent as? android.view.ViewGroup ?: return null
+        if (row.parent?.javaClass?.name != SuperAssocAnnounce.PANEL_CLASS) return null
+        var close: View? = null
+        for (i in 0 until row.childCount) {
+            val c = row.getChildAt(i)
+            if (c !== tv && AssocClosePolicy.isCloseDesc(c.contentDescription)) {
+                close = c; break
+            }
+        }
+        val closeView = close ?: return null
+        val loc = IntArray(2)
+        row.getLocationOnScreen(loc)
+        if (!AssocClosePolicy.isCloseSegment(rx - loc[0], row.width)) return null
+        return Target(null, null, closeView, AssocClosePolicy.CLOSE_LABEL) {
+            SuperAssocAnnounce.dismiss(closeView)
+        }
     }
 
     /**
