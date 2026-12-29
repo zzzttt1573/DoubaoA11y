@@ -194,4 +194,27 @@ class OfficialA11ySuppressorPolicyTest {
         assertFalse(hosts.any { it.endsWith(".KeyboardView") })
         assertEquals(hosts.size, hosts.toSet().size)
     }
+
+    @Test
+    fun touchHostsCoverFourOfficialTouchOverrides() {
+        val hosts = OfficialA11ySuppressorPolicy.TOUCH_HOSTS
+        assertEquals(4, hosts.size)
+        assertTrue(hosts.contains("com.bytedance.android.input.keyboard.areacontrol.InputViewRoot"))
+        assertTrue(hosts.contains("com.bytedance.common_biz.tool_bar.view.views.CandidateIdleView"))
+        assertEquals(hosts.size, hosts.toSet().size)
+        assertTrue(OfficialA11ySuppressorPolicy.isTouchOverride("dispatchTouchEvent", listOf("android.view.MotionEvent")))
+        assertFalse(OfficialA11ySuppressorPolicy.isTouchOverride("dispatchHoverEvent", listOf("android.view.MotionEvent")))
+    }
+
+    @Test
+    fun touchRouterBypassOnlyForModuleSyntheticClicks() {
+        // 官方触摸路由在触摸探索开时吞合成点击；只放行模块自己注入的点击，
+        // 真手指触摸一律走官方路由不动
+        assertTrue(OfficialA11ySuppressorPolicy.shouldBypassTouchRouter(moduleOn = true, injecting = true))
+        assertFalse(OfficialA11ySuppressorPolicy.shouldBypassTouchRouter(moduleOn = true, injecting = false))
+        assertFalse(OfficialA11ySuppressorPolicy.shouldBypassTouchRouter(moduleOn = false, injecting = true))
+        assertFalse(OfficialA11ySuppressorPolicy.shouldBypassTouchRouter(moduleOn = false, injecting = false))
+        assertTrue(OfficialA11ySuppressorPolicy.plan(OfficialA11ySuppressorPolicy.ProcessKind.MAIN).touchRouterBypass)
+        assertFalse(OfficialA11ySuppressorPolicy.plan(OfficialA11ySuppressorPolicy.ProcessKind.SETTING).touchRouterBypass)
+    }
 }

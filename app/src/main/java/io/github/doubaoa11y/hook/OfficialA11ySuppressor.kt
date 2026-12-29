@@ -22,7 +22,7 @@ import java.lang.reflect.Modifier
  *
  * 条件只看 moduleOn（理由见 OfficialA11ySuppressorPolicy）：关掉 moduleOn 后，
  * 官方无障碍要等输入法进程重建才恢复。旧版豆包没有这些类/方法时静默跳过，不计缺失。
- * 混淆成员一律形状定位，不写死单字母名；不动 dispatchTouchEvent（native 输入正路）。
+ * 混淆成员一律形状定位，不写死单字母名；dispatchTouchEvent 只对模块合成点击放行（ours.9）。
  */
 object OfficialA11ySuppressor {
 
@@ -33,6 +33,12 @@ object OfficialA11ySuppressor {
     private val viewGroupHover: Method? by lazy {
         runCatching {
             ViewGroup::class.java.getDeclaredMethod("dispatchHoverEvent", MotionEvent::class.java)
+        }.getOrNull()
+    }
+
+    private val viewGroupTouch: Method? by lazy {
+        runCatching {
+            ViewGroup::class.java.getDeclaredMethod("dispatchTouchEvent", MotionEvent::class.java)
         }.getOrNull()
     }
 
@@ -48,7 +54,7 @@ object OfficialA11ySuppressor {
         if (plan.announceAndFocus) installed += hookAnnounceAndFocus(cl)
         if (plan.candidateSpeech) installed += hookCandidateSpeech(cl)
         if (plan.helperFallback && kbView != null) installed += hookHelperFallback(kbView)
-        if (plan.helperFallback) installed += hookIdleHelper(cl)
+        if (plan.touchRouterBypass) installed += hookTouchDispatch(cl)
         if (installed > 0) {
             L.i(
                 "官方无障碍层压制已安装 $installed 处（进程=$processName）；" +
@@ -218,30 +224,34 @@ object OfficialA11ySuppressor {
     )
 
     /**
-     * CandidateIdleView 自带 ExploreByTouchHelper（ours.8）：hover 已由
-     * Hook 2 恢复标准分发，但其 dispatchTouchEvent 仍先过 helper，
-     * 模块合成点击（tapView 注入触摸）被 helper 截走、原生工具栏
-     * 点了没反应。attach 与 setMode 后中和 helper（清 delegate+字段），
-     * 触摸直达按钮本体。只中和不改 dispatchTouchEvent 路由本身。
+     * 合成点击放行（ours.9 定罪）：1.5.13 四个宿主重写 dispatchTouchEvent
+     * 先过官方触摸路由（InputViewRoot 的 y7.o0.c / CandidateIdleView 的
+     * lm.w4.f），触摸探索开时路由吞掉全部触摸不分发子控件，模块 tapView
+     * 合成 DOWN/UP 死在根层、原生工具栏点了没反应。ours.8 中和 helper
+     * 没命中（helper 嵌在 lm.u4.h，宿主字段里没有），且即便命中也救不了
+     * 根层吞噬。修法：只在模块注入合成点击期间（VirtualKeys.injecting）
+     * 恢复 ViewGroup 标准子分发，真手指触摸走官方路由不动。
      */
-    private fun hookIdleHelper(cl: ClassLoader): Int {
-        val idle = Hooker.findClassQuiet(
-            "com.bytedance.common_biz.tool_bar.view.views.CandidateIdleView", cl
-        ) ?: return 0
+    private fun hookTouchDispatch(cl: ClassLoader): Int {
+        val superTouch = viewGroupTouch ?: return 0
         var count = 0
-        count += hookExact(
-            idle, "onAttachedToWindow", arrayOf(),
-            SafeHook("Suppress.idleHelper.attach", after = { p ->
-                if (moduleOn()) (p.thisObject as? View)?.let { neutralizeHelper(it) }
-            }),
-        )
-        count += hookExact(
-            idle, "setMode",
-            arrayOf(Int::class.javaPrimitiveType!!, Boolean::class.javaPrimitiveType!!),
-            SafeHook("Suppress.idleHelper.setMode", after = { p ->
-                if (moduleOn()) (p.thisObject as? View)?.let { neutralizeHelper(it) }
-            }),
-        )
+        for (name in OfficialA11ySuppressorPolicy.TOUCH_HOSTS) {
+            val cls = Hooker.findClassQuiet(name, cl) ?: continue
+            val m = cls.declaredMethods.firstOrNull {
+                OfficialA11ySuppressorPolicy.isTouchOverride(
+                    it.name, it.parameterTypes.map { t -> t.name }
+                )
+            } ?: continue
+            val ok = Hooker.hookMember(m, SafeHook("Suppress.touch.${cls.simpleName}", before = { p ->
+                if (!OfficialA11ySuppressorPolicy.shouldBypassTouchRouter(moduleOn(), VirtualKeys.injecting)) {
+                    return@SafeHook
+                }
+                p.result = XposedBridge.invokeOriginalMethod(
+                    superTouch, p.thisObject, arrayOf(p.args[0])
+                ) as? Boolean ?: false
+            }))
+            if (ok) count++
+        }
         return count
     }
 

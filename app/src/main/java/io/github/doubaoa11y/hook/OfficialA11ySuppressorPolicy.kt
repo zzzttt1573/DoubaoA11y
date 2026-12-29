@@ -33,6 +33,7 @@ object OfficialA11ySuppressorPolicy {
         val announceAndFocus: Boolean,
         val candidateSpeech: Boolean,
         val helperFallback: Boolean,
+        val touchRouterBypass: Boolean,
     )
 
     fun plan(kind: ProcessKind): Plan = when (kind) {
@@ -43,6 +44,7 @@ object OfficialA11ySuppressorPolicy {
             announceAndFocus = true,
             candidateSpeech = true,
             helperFallback = true,
+            touchRouterBypass = true,
         )
         ProcessKind.SETTING -> Plan(
             keyboardHelper = false,
@@ -51,6 +53,7 @@ object OfficialA11ySuppressorPolicy {
             announceAndFocus = false,
             candidateSpeech = false,
             helperFallback = false,
+            touchRouterBypass = false,
         )
         ProcessKind.OTHER -> Plan(
             keyboardHelper = false,
@@ -59,6 +62,7 @@ object OfficialA11ySuppressorPolicy {
             announceAndFocus = false,
             candidateSpeech = false,
             helperFallback = false,
+            touchRouterBypass = false,
         )
     }
 
@@ -115,6 +119,26 @@ object OfficialA11ySuppressorPolicy {
         "com.bytedance.common_biz.tool_box.ToolboxKeyboardView",
         "com.bytedance.android.input.keyboard.WizardSelectChineseBoard",
     )
+
+    /** 宿主 View 是否自己重写了 dispatchTouchEvent。 */
+    fun isTouchOverride(methodName: String, paramTypeNames: List<String>): Boolean =
+        methodName == "dispatchTouchEvent" && paramTypeNames == listOf("android.view.MotionEvent")
+
+    /**
+     * 1.5.13 重写 dispatchTouchEvent 且先过官方触摸路由的宿主（ASC 当版逐个核）：
+     * 路由在触摸探索开时吞掉全部触摸、不分发子控件，模块 tapView 合成点击
+     * （抬手点原生工具栏/候选）死在根视图这一层。只对模块自己注入的合成
+     * 点击恢复 ViewGroup 标准子分发，真手指触摸走官方路由不动。
+     */
+    val TOUCH_HOSTS = listOf(
+        "com.bytedance.android.input.keyboard.areacontrol.InputViewRoot",
+        "com.bytedance.common_biz.tool_bar.view.views.CandidateListView",
+        "com.bytedance.common_biz.tool_bar.view.views.CandidateIdleView",
+        "com.bytedance.common_biz.tool_bar.view.views.CandidateDrawRecyclerView",
+    )
+
+    fun shouldBypassTouchRouter(moduleOn: Boolean, injecting: Boolean): Boolean =
+        moduleOn && injecting
 
     enum class KeyboardHover { PASS_THROUGH, CONSUME, HANDLED_TRUE, HANDLED_FALSE, FALLBACK_VIEW_GROUP }
 
