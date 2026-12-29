@@ -130,6 +130,7 @@ object Voice {
             flushing = true
             ic.setComposingText(t, 1)
             L.i("语音说完再上屏（$why）：「$t」")
+            captureForUndo(VoiceUndoCapturePolicy.Event.BUFFER_FLUSHED)
         } catch (e: Throwable) {
             L.hookError("Voice.flush", e)
         } finally {
@@ -218,6 +219,7 @@ object Voice {
         if (!inSession() && !flushing && !expected) return false
         if (expected) expectedFinalCommit = null
         confirmedWritten = text
+        if (commit) captureForUndo(VoiceUndoCapturePolicy.Event.COMMIT_WRITTEN)
         if (!recording) {
             if (!commit) expectedFinalCommit = text
             // 0ms 即时播报：与读屏同步开口，避免滞后 150ms 导致重读两遍
@@ -291,6 +293,11 @@ object Voice {
         scheduleFinal("超时", stopAt + 2500, generation)
     }
 
+    private fun captureForUndo(event: VoiceUndoCapturePolicy.Event) {
+        if (!VoiceUndoCapturePolicy.shouldCapture(event, recording)) return
+        try { UndoRecorder.requestPostFinalCapture() } catch (t: Throwable) { L.hookError("Voice.undoCapture", t) }
+    }
+
     fun isRecording(): Boolean = recording
 
     /** 语音录音中，或刚结束录音 900ms 内的保护期（防止语音收尾期间工具栏提示被误抓取朗读） */
@@ -339,6 +346,7 @@ object Voice {
             text to sent
         }
         val (t, sent) = pair
+        captureForUndo(VoiceUndoCapturePolicy.Event.FINAL_SETTLED)
         lastSpokenText = t
         lastSpokenAt = SystemClock.uptimeMillis()
         val spokenText = if (sent) "已发送：$t" else t

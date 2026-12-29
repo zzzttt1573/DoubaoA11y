@@ -112,6 +112,7 @@ object UndoRecorder {
      */
     fun requestPostFinalCapture() {
         if (!Config.b("moduleOn")) return
+        L.i("撤销定稿补提 延迟=${POST_FINAL_CAPTURE_DELAY_MS}ms")
         main.postDelayed({
             if (!extractionQueued) submit(latestGen)
         }, POST_FINAL_CAPTURE_DELAY_MS)
@@ -182,6 +183,7 @@ object UndoRecorder {
             return
         }
         echoSkipArmed = false
+        L.i("撤销记账 old=${old.text.length} new=${s.text.length}")
         UndoHistory.recordChange(
             UndoHistory.HistoryChange(
                 oldText = old.text,
