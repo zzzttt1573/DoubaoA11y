@@ -365,6 +365,14 @@ object Updater {
             return
         }
         say(act, status, "正在下载 ${r.version}…")
+        // 自更新包清理（ours.8）：下载前扫删旧 update-*.apk
+        try {
+            val names = act.cacheDir.list()?.toList() ?: emptyList()
+            for (name in io.github.doubaoa11y.patch.PatchCachePolicy.staleUpdateApks(names)) {
+                File(act.cacheDir, name).delete()
+            }
+        } catch (_: Throwable) {
+        }
         val file = File(act.cacheDir, "update-${java.util.UUID.randomUUID()}.apk")
         val cancelled = AtomicBoolean(false)
         val connRef = AtomicReference<HttpURLConnection?>(null)

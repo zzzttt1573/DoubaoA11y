@@ -46,6 +46,8 @@ object TatansBridge {
     private const val CONN_DESCRIPTOR = "net.tatans.soundback.ITatansImeConnection"
     private const val TX_ON_INPUT_MODE_CHANGED = 2
     private const val TX_SET_PASS_THROUGH = 3
+    private const val TX_CLIP_PUSH = 4
+    private const val TX_PERFORM_CLICK = 7
     private const val TX_PERFORM_ACTION = 9
     private const val TX_SET_IME_CONNECTION = 10
     private const val ACTION_IME_EXPANDED = 10000
@@ -62,7 +64,15 @@ object TatansBridge {
     private val clientToken = Binder()
     @Volatile
     private var proxyHandler: Handler? = null
+    // @Volatile：TX4 剪贴板推送在 ClipPush 后台线程读 remote/isConnected
+    @Volatile
     private var remote: IBinder? = null
+
+    /** 直连 binder 在手（TX4 只认直连；仅代理连接时为 false，见 sendClipPush） */
+    val isConnected: Boolean get() = remote != null
+
+    /** 当前走模块进程代理连接（记账区分用；代理路不推 TX4） */
+    val viaProxyActive: Boolean get() = viaProxy
     private var ctx: Context? = null
     private var am: AccessibilityManager? = null
     private var binding = false
@@ -449,7 +459,10 @@ object TatansBridge {
 
     /** 读屏焦点界面开着时不穿透（这些界面要用读屏焦点浏览） */
     private fun readerPanelOpen(): Boolean {
-        val open = CustomToolbar.editing() || imeRoot()?.let { Panels.find(it) } != null
+        // 超级联想面板开时撤穿透（ours.10 桥联想门）：面板顶替键盘板区，
+        // 不撤穿透天坦会在键盘区矩形内穿透、面板控件摸不到
+        val open = CustomToolbar.editing() || SuperAssocAnnounce.isOpen() ||
+            imeRoot()?.let { Panels.find(it) } != null
         lastKnownPanelOpen = open
         return open
     }
@@ -457,7 +470,8 @@ object TatansBridge {
     fun panelOpen(): Boolean = try { readerPanelOpen() } catch (_: Throwable) { false }
 
     /** ACTION_MOVE 热路径使用：结合布局更新缓存与活跃面板引用，避免每次移动全树 DFS */
-    fun panelOpenFast(): Boolean = lastKnownPanelOpen || CustomToolbar.editing() || Panels.active() != null
+    fun panelOpenFast(): Boolean = lastKnownPanelOpen || CustomToolbar.editing() ||
+        SuperAssocAnnounce.isOpen() || Panels.active() != null
 
     fun clearPassThrough(why: String) {
         if (remote != null || viaProxy) {
@@ -504,7 +518,8 @@ object TatansBridge {
                 val loc = IntArray(2)
                 area.getLocationOnScreen(loc)
                 want.set(loc[0], loc[1], loc[0] + area.width, loc[1] + area.height)
-                // 工具栏上方（翻译栏、超级联想）用读屏焦点，不穿透：穿透从工具栏上边开始
+                // 工具栏上方（翻译栏）用读屏焦点，不穿透：穿透从工具栏上边开始。
+                // 超级联想面板在工具栏下方顶替板区、走摸读路，靠 readerPanelOpen 联想门撤穿透
                 root?.let { VirtualKeys.toolbarTop(it) }?.let { top ->
                     if (top > want.top && top < want.bottom) want.top = top
                 }
@@ -722,5 +737,94 @@ object TatansBridge {
             data.recycle()
             reply.recycle()
         }
+    }
+
+    /**
+     * TX4 剪贴板推送：把复制的文本推给天坦读屏剪贴板仓储。parcel 照
+     * 读屏服务端 Stub 原文（case 4：readStrongBinder→readString→
+     * writeNoException）——接口令牌→writeStrongBinder(服务自己的 Binder)
+     * →writeString(文本)→transact(4, flags=0)→readException，无返回值。
+     * 服务端记账路不调模式门，直通剪贴板仓储；去重在读屏侧（同文只刷时间）。
+     *
+     * 同步事务，须后台线程调用（读屏主线程忙时 transact 会等）。
+     * 调用方（ClipPushWire）已过开关/去重门控。
+     *
+     * 代理路（viaProxy）不推、记账跳过：代理协议（SettingsProvider 的
+     * tatansPassThrough）只带穿透区域与抑制标志，没有 TX4 通道；为剪贴板
+     * 扩代理协议要改模块进程一侧，侵入大。直连失败走代理的机器上本功能
+     * 不生效，日志行带 viaProxy=true 可分辨（ClipPushWire 跳过行）。
+     * 返回 [ClipPushPolicy.Outcome]：Sent 只证明 transact 被接受，
+     * 不证明读屏已记账（记账与否看天坦剪贴板列表）。
+     * 记账行只记文本长度＋结果，不记文本内容。
+     */
+    fun sendClipPush(text: String): ClipPushPolicy.Outcome {
+        val bridgeBefore = isConnected
+        val b = remote
+        val outcome = if (b == null) {
+            ClipPushPolicy.Outcome.NotConnected
+        } else {
+            transactClip(b, text)
+        }
+        L.i(
+            "[CLIP-PUSH] " + ClipPushPolicy.pushLine(
+                text.length, ClipPushPolicy.resultLabel(outcome), bridgeBefore, isConnected
+            ) + if (viaProxy) " viaProxy=true" else ""
+        )
+        return outcome
+    }
+
+    /** 一次 TX4 transact：transact 返回值与异常类型分开记，供结果分类。 */
+    private fun transactClip(b: IBinder, text: String): ClipPushPolicy.Outcome {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        var transactOk: Boolean? = null
+        var errorKind: String? = null
+        try {
+            data.writeInterfaceToken(DESCRIPTOR)
+            data.writeStrongBinder(b)
+            data.writeString(text)
+            transactOk = b.transact(TX_CLIP_PUSH, data, reply, 0)
+            // transact 返回 false 时 reply 无意义，不读异常（读了也是假账）
+            if (transactOk) reply.readException()
+        } catch (t: Throwable) {
+            L.e("天坦读屏 TX4 剪贴板推送失败", t)
+            errorKind = t.javaClass.simpleName
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+        return ClipPushPolicy.classify(connected = true, transactOk = transactOk, errorKind = errorKind)
+    }
+
+    /**
+     * TX7 代点（复合版 ours.2 发送关键词）：请天坦读屏按词表顺序找同名
+     * 按钮代点（发送/评论/发表…），parcel 照我方 fork 实证形状——
+     * 接口令牌→writeStrongBinder(服务自己的 Binder)→writeStringList(词表)
+     * →transact(7, flags=0)→readException→readInt 非 0 即点上。
+     * 同步事务，须后台线程调用（读屏主线程忙时 transact 会等）。
+     * 代理路无此通道（同 TX4），remote 为 null 直接返回 false。
+     * 记账只记词数与结果，不记词表内容。
+     */
+    fun performClick(nodeTexts: List<String>): Boolean {
+        val b = remote ?: return false
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        var ok = false
+        try {
+            data.writeInterfaceToken(DESCRIPTOR)
+            data.writeStrongBinder(b)
+            data.writeStringList(nodeTexts)
+            if (b.transact(TX_PERFORM_CLICK, data, reply, 0)) {
+                reply.readException()
+                ok = reply.readInt() != 0
+            }
+        } catch (t: Throwable) {
+            L.e("天坦读屏 TX7 performClick 失败", t)
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+        L.i("[SEND-WORDS] TX7 词数=${nodeTexts.size} 结果=${if (ok) "点上" else "未找到"}")
+        return ok
     }
 }

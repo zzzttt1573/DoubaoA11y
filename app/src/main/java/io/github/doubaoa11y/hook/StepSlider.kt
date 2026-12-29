@@ -139,10 +139,18 @@ object StepSlider {
         return true
     }
 
-    /** 选中第 n 档：滑块自己的选档方法（会通知豆包保存），再把滑块移到那一档 */
+    /**
+     * 选中第 n 档：滑块自己的选档方法（会通知豆包保存），再把滑块移到那一档。
+     * 选档方法 1.5.13 改名 g(I,Z,Z)（官方无障碍 lambda 调 g(档, false, true)），
+     * 旧版 f(I)；按形状定位，不写死字母（见 OfficialA11ySuppressorPolicy）。
+     */
     private fun select(v: View, count: Int, n: Int) {
         try {
-            XposedHelpers.callMethod(v, "f", n)
+            val methods = declaredMethodShapes(v.javaClass)
+            val chosen = OfficialA11ySuppressorPolicy.chooseStepSelectMethod(methods.map { it.second })
+                ?: throw NoSuchMethodException("ImeStepSlider 选档方法形状未命中")
+            val m = methods.first { it.second == chosen }.first.apply { isAccessible = true }
+            if (m.parameterTypes.size == 3) m.invoke(v, n, false, true) else m.invoke(v, n)
         } catch (t: Throwable) {
             L.e("分档滑块选档失败", t)
             return
@@ -155,3 +163,23 @@ object StepSlider {
         v.invalidate()
     }
 }
+
+/**
+ * 宿主类（不含 View/Object）声明方法的形状表，供混淆成员按形状定位。
+ * 参数类型名与 Policy 的约定一致：基本类型为 int/boolean 等关键字名。
+ */
+internal fun declaredMethodShapes(
+    type: Class<*>,
+): List<Pair<java.lang.reflect.Method, OfficialA11ySuppressorPolicy.MethodShape>> =
+    generateSequence<Class<*>>(type) { it.superclass }
+        .takeWhile { it != View::class.java && it != Any::class.java }
+        .flatMap { it.declaredMethods.asSequence() }
+        .map { m ->
+            m to OfficialA11ySuppressorPolicy.MethodShape(
+                name = m.name,
+                paramTypeNames = m.parameterTypes.map { it.name },
+                returnsVoid = m.returnType == Void.TYPE,
+                isStatic = java.lang.reflect.Modifier.isStatic(m.modifiers),
+            )
+        }
+        .toList()

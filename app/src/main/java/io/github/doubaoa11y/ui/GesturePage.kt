@@ -11,9 +11,20 @@ object GesturePage {
     fun fill(a: SettingsActivity, root: LinearLayout) {
         a.addKeysNoHint(root, "upperGestureOn", "upperGestureMode")
 
+        root.addView(a.heading("键盘上方工具栏"))
+        a.addKeys(root, "toolbarRowOn")
+        root.addView(a.button("自定义工具栏") {
+            a.startActivity(Intent(a, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_PAGE, SettingsActivity.TOOLBAR_ROW))
+        })
+
         root.addView(a.heading("手势操作与朗读"))
         a.addKeys(root, "fsAssociateCandidate")
         a.addKeysNoHint(root, "fsCursorExplainWord", "fsCursorExplainLetter", "fsBoundarySpeakMode")
+
+        root.addView(a.heading("发送"))
+        root.addView(a.button("发送关键词") {
+            a.startActivity(Intent(a, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_PAGE, SettingsActivity.SEND_WORDS))
+        })
 
         root.addView(a.heading("编辑菜单"))
         root.addView(a.button("自定义编辑菜单") {

@@ -324,6 +324,17 @@ object DoubaoInstaller {
             }
         }
         PatchLog.i(ctx, "已导出修补安装包到：${published.absolutePath}（${published.length()} B）")
+        // 导出封顶（ours.8）：只留最新一份本模块导出包，旧导出删掉；
+        // 只认本模块命名模式，不碰用户其他文件
+        try {
+            val entries = dir.listFiles()?.filter { it.isFile }
+                ?.map { PatchCachePolicy.Entry(it.name, it.lastModified()) } ?: emptyList()
+            for (name in PatchCachePolicy.staleExports(entries)) {
+                if (File(dir, name).delete()) PatchLog.i(ctx, "已清理旧导出安装包：$name")
+            }
+        } catch (t: Throwable) {
+            PatchLog.e(ctx, "旧导出安装包清理失败", t)
+        }
         return published
     }
 }

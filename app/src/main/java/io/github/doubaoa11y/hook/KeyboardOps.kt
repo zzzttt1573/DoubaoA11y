@@ -233,8 +233,16 @@ object KeyboardOps {
         return Candidates.editorSelectionEmpty ?: true
     }
 
+    /**
+     * 整行工具栏芯片的发送入口（复合版段3 胶水1）：半屏形态下芯片也要能发，
+     * 故不查 FullscreenMode.active 门（手势路仍查，防退出上半屏后误发）；
+     * 草稿清空核验环照走，只是重试与收起不再以 active 为条件。
+     * 门控不过时明确播报“发送失败”，不静默吞掉。
+     */
+    fun sendFromToolbar(hideAfter: Boolean): Boolean = send(hideAfter, requireFullscreen = false)
+
     /** 发送动作：兼容聊天框发送与搜索/前往；不误触发“完成”收起键盘，不在不支持发送的框打出换行，失败报“发送失败”且不收起键盘。 */
-    private fun send(hideAfter: Boolean): Boolean {
+    private fun send(hideAfter: Boolean, requireFullscreen: Boolean = true): Boolean {
         if (pendingSend != null) return true
         val initialIc = ic() ?: return false
         val token = Any()
@@ -247,7 +255,7 @@ object KeyboardOps {
         }
         fun success() {
             cancelPendingSend()
-            if (hideAfter && FullscreenMode.active) {
+            if (hideAfter && (FullscreenMode.active || !requireFullscreen)) {
                 ServiceHooks.suppressHideSpeechOnce()
                 hide(announce = false)
             }
@@ -263,13 +271,14 @@ object KeyboardOps {
                 val curIc = ic()
                 val curInfo = service()?.currentInputEditorInfo
                 // 搜索/前往动作触发页面跳转导致失去输入框，视为成功
-                if (isNavAction && (curIc == null || curInfo == null || curInfo.inputType == 0 || !FullscreenMode.active)) {
+                if (isNavAction && (curIc == null || curInfo == null || curInfo.inputType == 0 ||
+                        (requireFullscreen && !FullscreenMode.active))) {
                     success()
                     return
                 }
                 if (curIc != null && draftEmpty(curIc) == true) {
                     success()
-                } else if (curIc != null && FullscreenMode.active && attempt < 3) {
+                } else if (curIc != null && (FullscreenMode.active || !requireFullscreen) && attempt < 3) {
                     main.postDelayed({ verify(attempt + 1) }, 220L)
                 } else {
                     failure()
@@ -281,8 +290,10 @@ object KeyboardOps {
             try {
                 val curIc = ic()
                 val info = service()?.currentInputEditorInfo
-                if (curIc == null || curIc !== initialIc || !A11yState.recording || !FullscreenMode.active) {
-                    cancelPendingSend()
+                if (curIc == null || curIc !== initialIc || !A11yState.recording ||
+                    (requireFullscreen && !FullscreenMode.active)) {
+                    // 手势路退出上半屏静默取消；工具栏路是用户明确点按，失败要出声
+                    if (requireFullscreen) cancelPendingSend() else failure()
                     return@post
                 }
                 if (info == null || Candidates.composing || Candidates.engineTyping() == true || draftEmpty(curIc) == true) {
@@ -302,11 +313,38 @@ object KeyboardOps {
                     explicitAction == android.view.inputmethod.EditorInfo.IME_ACTION_GO
                 // 不对明确带 NO_ENTER_ACTION 且豆包自身也不认发送的框强发 IME_ACTION_SEND，
                 // 否则 Android TextView 默认兜底会直接收起键盘却发不出消息（如淘宝客服框）。
-                val dispatched = when {
-                    explicitAction != null -> curIc.performEditorAction(explicitAction) || dispatchHostSend()
-                    else -> dispatchHostSend()
+                // 无明确编辑器动作时先走发送关键词（ours.2）：评论/发表类按钮只有
+                // 读屏代点够得着，豆包原生发送入口够不着；桥没连或没点上再退原生路。
+                // 有明确动作但两路都调不动时，同样拿关键词兜底一发。
+                fun keywordRoute(onMiss: () -> Unit) {
+                    if (!TatansBridge.isConnected) {
+                        onMiss()
+                        return
+                    }
+                    val words = SendWordsPolicy.parse(Config.s(SendWordsPolicy.SP_KEY))
+                    Thread({
+                        val ok = try {
+                            TatansBridge.performClick(words)
+                        } catch (t: Throwable) {
+                            L.hookError("KeyboardOps.keywordSend", t)
+                            false
+                        }
+                        main.post {
+                            if (pendingSend !== token) return@post
+                            if (ok) main.postDelayed({ verify(1) }, 150L) else onMiss()
+                        }
+                    }, "send-words").apply { isDaemon = true }.start()
                 }
-                if (dispatched) main.postDelayed({ verify(1) }, 150L) else failure()
+                fun hostRoute() {
+                    val dispatched = when {
+                        explicitAction != null -> curIc.performEditorAction(explicitAction) || dispatchHostSend()
+                        else -> dispatchHostSend()
+                    }
+                    if (dispatched) main.postDelayed({ verify(1) }, 150L)
+                    else if (explicitAction != null) keywordRoute(onMiss = { failure() })
+                    else failure()
+                }
+                if (explicitAction == null) keywordRoute(onMiss = { hostRoute() }) else hostRoute()
             } catch (t: Throwable) { L.hookError("KeyboardOps.send", t); failure() }
         }
         return true

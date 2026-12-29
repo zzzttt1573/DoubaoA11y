@@ -46,6 +46,15 @@ object ServiceHooks {
                 PhraseNav.onKeyboardShown()
                 val identity = "${ei?.packageName}/${ei?.fieldId}/${ei?.inputType}"
                 val ic = ViewA11yHooks.service?.currentInputConnection
+                // 首句修（ours.8 补回 0.7.40/0.7.41）：同框判定在 reset
+                // 之前做——同框保留基线与双栈，换框才清；随后主动立基线，
+                // 语音首句不再撞基线重建被吞。
+                val verdict = UndoRecorder.noteInputStart(
+                    ei?.packageName, ei?.fieldId ?: 0, ei?.fieldName, ei?.inputType ?: 0,
+                    p.args[1] as? Boolean ?: false,
+                )
+                guarded("UndoRecorder.reset") { UndoRecorder.reset(verdict.same) }
+                guarded("UndoRecorder.prime") { UndoRecorder.primeBaselineIfNeeded() }
                 if (editorConnection !== ic || editorIdentity != identity || p.args[1] != true) {
                     editorConnection = ic
                     KeyboardOps.cancelOrganizeWatch()
@@ -54,6 +63,7 @@ object ServiceHooks {
                     editorIdentity = identity
                 }
                 FullscreenMode.refresh("换输入框")
+                guarded("SwitchButton.sync.startInput") { SwitchButton.sync("换输入框") }
                 L.i("onStartInputView 应用=${ei?.packageName} 输入类型=0x${Integer.toHexString(ei?.inputType ?: 0)} 回车动作=0x${Integer.toHexString(ei?.imeOptions ?: 0)} 重启=${p.args[1]}")
             }))
         val integer = Int::class.javaPrimitiveType!!
@@ -69,11 +79,16 @@ object ServiceHooks {
             EditOptions.onSelection(newSelStart, newSelEnd)
             Candidates.onExternalSelection(newSelStart, newSelEnd, candStart, candEnd)
             EditActions.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd)
+            guarded("UndoRecorder.onSelection") { UndoRecorder.onSelection(candStart, candEnd) }
             if (KeyboardOps.isWatchingOrganize) KeyboardOps.onEditorTextMayHaveChanged()
         }))
         installHideHooks(cl)
         Hooker.method(c, "onComputeInsets", arrayOf(android.inputmethodservice.InputMethodService.Insets::class.java),
-            SafeHook("fullscreen.insets", after = { p -> FullscreenMode.onComputeInsets(p.args[0]) }))
+            SafeHook("fullscreen.insets", after = { p ->
+                FullscreenMode.onComputeInsets(p.args[0])
+                // 整行工具栏半屏下把行矩形并入触摸区域（上半屏生效时内部跳过）
+                guarded("SwitchButton.onComputeInsets") { SwitchButton.onComputeInsets(p.args[0]) }
+            }))
         Hooker.method(c, "onDestroy", arrayOf(), SafeHook("fullscreen.destroy", before = { p ->
             if (ViewA11yHooks.service !== p.thisObject) return@SafeHook
             endWindow("onDestroy")
@@ -96,6 +111,7 @@ object ServiceHooks {
             ClipboardNav.onKeyboardShown()
             PhraseNav.onKeyboardShown()
             FullscreenMode.onWindowShown()
+            guarded("SwitchButton.sync.shown") { SwitchButton.sync("键盘显示") }
             ReaderControl.sync()
             ModuleEntries.toolbar()
             if (FullscreenMode.wanted) {
@@ -179,6 +195,7 @@ object ServiceHooks {
         guarded("ReaderControl.hidden") { ReaderControl.hidden() }
         guarded("TatansBridge.onHidden") { TatansBridge.onHidden() }
         guarded("FullscreenMode.onWindowHidden") { FullscreenMode.onWindowHidden() }
+        guarded("SwitchButton.detach") { SwitchButton.detach(why) }
         guarded("EditOptions.reset") { EditOptions.reset() }
         guarded("EditActions.onWindowHidden") { EditActions.onWindowHidden() }
         guarded("ClipboardNav.onKeyboardHidden") { ClipboardNav.onKeyboardHidden() }
@@ -190,6 +207,9 @@ object ServiceHooks {
         }
         guarded("KeyboardOps.resetVoice") { KeyboardOps.resetVoice() }
         guarded("Voice.onInputEnd") { Voice.onInputEnd() }
+        // 键盘收起不换编辑框：乐观保留基线与双栈（0.7.40 首句修），
+        // 下一次换输入框时再裁决
+        guarded("UndoRecorder.resetHide") { UndoRecorder.reset(sameEditor = true) }
         guarded("Candidates.reset") { Candidates.editorChanged() }
         guarded("VirtualKeys.reset") { VirtualKeys.reset() }
         guarded("EditPanel.close") { EditPanel.close() }
@@ -281,6 +301,7 @@ object ServiceHooks {
         guarded("ClipboardNav.init") { ClipboardNav.init(ctx) }
         guarded("PhraseNav.init") { PhraseNav.init(ctx) }
         guarded("TatansBridge.init") { TatansBridge.init(ctx) }
+        guarded("ClipPushWire.install") { ClipPushWire.install(ctx) }
         guarded("ServiceHooks.screenReceiver") { registerScreenReceiver(ctx) }
         guarded("JniHooks.traceAll") { if (Config.b("traceAllJni")) JniHooks.installTraceAll() }
         initialized = true
@@ -513,6 +534,7 @@ object ServiceHooks {
         TatansBridge.refresh("设置变化")
         A11yState.refresh("设置变化")
         FullscreenMode.refresh("设置变化")
+        guarded("SwitchButton.sync.config") { SwitchButton.sync("设置变化") }
         ModuleEntries.toolbar()
         ToolbarInject.refreshToolbar()
         Sound.onConfigChanged()

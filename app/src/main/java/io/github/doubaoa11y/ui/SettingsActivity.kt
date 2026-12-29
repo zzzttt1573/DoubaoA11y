@@ -50,7 +50,10 @@ class SettingsActivity : Activity() {
         const val GESTURE_COMPOUND = "gesture_compound"
         const val GESTURE_DRAG = "gesture_drag"
         const val EDITOPTS = "editopts"
+        const val TOOLBAR_ROW = "toolbar_row"
+        const val TOOLBAR_ROW_ADD = "toolbar_row_add"
         const val SENTENCE_SYMBOLS = "sentence_symbols"
+        const val SEND_WORDS = "send_words"
         const val WORDS = "words"
         const val WORDS_IMPORT = "words_import"
         const val BACKUP = "backup"
@@ -147,7 +150,7 @@ class SettingsActivity : Activity() {
         resumed = true
         AppStorage.onResume(this)
         PatchWizardPage.onResume(this)
-        if (pausedOnce && page in setOf(CANDIDATE, WORDS, STATE, SOUND, BACKUP)) {
+        if (pausedOnce && page in setOf(CANDIDATE, WORDS, STATE, SOUND, BACKUP, TOOLBAR_ROW, SEND_WORDS)) {
             build()
         }
         // 使用须知还没同意时先不查状态，免得读屏读状态盖过须知
@@ -191,7 +194,10 @@ class SettingsActivity : Activity() {
         GESTURE_COMPOUND -> "折线手势"
         GESTURE_DRAG -> "拖动手势"
         EDITOPTS -> "自定义编辑菜单"
+        TOOLBAR_ROW -> "自定义工具栏"
+        TOOLBAR_ROW_ADD -> "添加工具"
         SENTENCE_SYMBOLS -> "自定义分隔符号"
+        SEND_WORDS -> "发送关键词"
         WORDS -> "自定义解释词"
         WORDS_IMPORT -> "导入解释词"
         BACKUP -> "备份与恢复"
@@ -263,7 +269,10 @@ class SettingsActivity : Activity() {
             GESTURE_COMPOUND -> GesturePage.fillCompound(this, root)
             GESTURE_DRAG -> GesturePage.fillDrag(this, root)
             EDITOPTS -> EditOptsPage.fill(this, root)
+            TOOLBAR_ROW -> ToolbarRowPage.fill(this, root)
+            TOOLBAR_ROW_ADD -> ToolbarRowPage.fillAdd(this, root)
             SENTENCE_SYMBOLS -> GesturePage.fillSentenceSymbols(this, root)
+            SEND_WORDS -> SendWordsPage.fill(this, root)
             WORDS_IMPORT -> WordTransfer.fillImportList(this, root)
             BACKUP -> SettingsBackup.fill(this, root)
             BACKUP_RESTORE -> SettingsBackup.fillRestoreList(this, root)
@@ -615,14 +624,18 @@ class SettingsActivity : Activity() {
 
     private fun switch(item: ConfigSpec.Item, onChange: ((Boolean) -> Unit)? = null) = Switch(this).apply {
         text = item.label
+        // 双报收敛（ours.10）：点后只留带名字的 announce，stateDescription 置空
+        if (android.os.Build.VERSION.SDK_INT >= 30) stateDescription = ""
         isChecked = prefs.getBoolean(item.key, item.default)
         setPadding(0, pad / 2, 0, pad / 2)
-        setOnCheckedChangeListener { _, checked ->
+        setOnCheckedChangeListener { view, checked ->
             val e = prefs.edit().putBoolean(item.key, checked)
             if (item.key == "runLog" && checked) e.putLong(LOG_SINCE, System.currentTimeMillis())
             e.apply()
             onChange?.invoke(checked)
             send(null)
+            // 开关播报（复合版 ours.2）：简洁一句话报清新状态
+            view.announceForAccessibility("${item.label}，${if (checked) "已开启" else "已关闭"}")
         }
     }
 

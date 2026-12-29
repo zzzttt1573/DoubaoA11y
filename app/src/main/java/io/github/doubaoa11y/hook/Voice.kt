@@ -279,6 +279,13 @@ object Voice {
         stopAt = SystemClock.uptimeMillis()
         sessionUntil = stopAt + 5000
         L.i("语音：结束录音")
+        // 定稿后补提（ours.8 补回 0.7.41）：落字未必触发
+        // onUpdateSelection，500ms 后主动提取把语音句抓进撤销账
+        try {
+            UndoRecorder.requestPostFinalCapture()
+        } catch (t: Throwable) {
+            L.hookError("Voice.postFinalCapture", t)
+        }
         if (buffering) scheduleFlush()
         // 识别结果一般很快上屏；如果只留在组字里，过一会儿也读出来
         scheduleFinal("超时", stopAt + 2500, generation)

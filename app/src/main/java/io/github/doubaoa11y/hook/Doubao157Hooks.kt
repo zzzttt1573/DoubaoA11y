@@ -38,17 +38,20 @@ internal object Doubao157Hooks {
 
     private fun hookSmartOrganizeFallback(cl: ClassLoader) {
         val reasonCls = Hooker.findClassQuiet("com.bytedance.android.input.smart_organize.SmartOrganizeFallbackReason", cl) ?: return
-        val candidates = listOf(
-            "com.bytedance.android.input.smart_organize.y3",
-            "com.bytedance.android.input.smart_organize.l3",
-        )
-        for (name in candidates) {
-            val consumerCls = Hooker.findClassQuiet(name, cl) ?: continue
+        // 1.5.13 消费者改名 x3（y3 只剩结果容器、l3 变 lambda），候选顺序与判定见 Policy
+        val classes = OfficialA11ySuppressorPolicy.SMART_ORGANIZE_CONSUMERS
+            .mapNotNull { name -> Hooker.findClassQuiet(name, cl)?.let { name to it } }
+            .toMap()
+        val shapes = classes.mapValues { (_, cls) -> declaredMethodShapes(cls).map { it.second } }
+        val winner = OfficialA11ySuppressorPolicy.chooseSmartOrganizeConsumer(shapes, reasonCls.name)
+            ?: return
+        val consumerCls = classes.getValue(winner)
+        run {
             try {
-                val m = consumerCls.declaredMethods.firstOrNull { method ->
+                val m = consumerCls.declaredMethods.first { method ->
                     val pts = method.parameterTypes
                     pts.size == 1 && pts[0] == reasonCls
-                } ?: continue
+                }
                 XposedBridge.hookMethod(m, SafeHook("Doubao157.organizeFallback", after = { p ->
                     if (!A11yState.recording) return@SafeHook
                     val reason = p.args.getOrNull(0)?.toString()?.trim().orEmpty()

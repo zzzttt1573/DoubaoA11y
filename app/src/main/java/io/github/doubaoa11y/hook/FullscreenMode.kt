@@ -623,6 +623,8 @@ object FullscreenMode {
     private var layerHidden = false
 
     fun syncPanelVisibility() {
+        // 整行工具栏同受面板开合显隐（半屏无手势层时也要同步，故在 layer 判空之前）
+        ServiceHooks.guarded("SwitchButton.sync.panel") { SwitchButton.sync("面板变化") }
         val l = layer ?: return
         val hide = try {
             TatansBridge.panelOpen()
