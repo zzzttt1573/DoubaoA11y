@@ -9,8 +9,8 @@ package io.github.doubaoa11y
  */
 object ConfigSpec {
     /** 模块自己的版本（build.gradle.kts 从这里读） */
-    const val MODULE_VERSION_CODE = 63
-    const val MODULE_VERSION_NAME = "3.3.5-ours.1"
+    const val MODULE_VERSION_CODE = 64
+    const val MODULE_VERSION_NAME = "3.3.5-ours.2"
 
     const val TARGET_PACKAGE = "com.bytedance.android.doubaoime"
     /** 已适配的豆包版本：版本号 -> 版本名 */
@@ -910,6 +910,8 @@ object ConfigSpec {
         StrItem("toolbarTools", "工具栏工具", "", Group.GESTURE),
         // 按句移动的标点（自定义），逗号或换行分开；空 = 用默认（。，；？！.!? 和换行）
         StrItem("sentenceSymbols", "按句移动光标", "", Group.GESTURE),
+        // 发送关键词：逗号拼词、顺序即优先顺序；空 = 默认 8 词（SendWordsPolicy）
+        StrItem("sendWords", "发送关键词", "", Group.GESTURE),
     ) + intItems.filter { it.key.startsWith("sfx") }.map {
         val defaultId = if (it.key == "sfxScroll") "builtin.key" else ""
         StrItem(it.key + "Id", it.label, defaultId, Group.INTERNAL)

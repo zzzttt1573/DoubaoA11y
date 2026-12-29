@@ -140,7 +140,10 @@ class WordsPage(private val act: SettingsActivity) {
         input.setOnEditorActionListener { _, id, _ ->
             if (id == EditorInfo.IME_ACTION_SEARCH) { doSearch(); true } else false
         }
-        onlyCustom.setOnCheckedChangeListener { _, _ -> doSearch() }
+        onlyCustom.setOnCheckedChangeListener { view, checked ->
+            view.announceForAccessibility("只显示自定义的字，${if (checked) "已开启" else "已关闭"}")
+            doSearch()
+        }
         filter("", false, speak = false)
     }
 

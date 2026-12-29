@@ -20,6 +20,8 @@ import java.util.WeakHashMap
  * - 自绘复选框（ImeCheckBox）：状态不在无障碍树里，补“可勾选”和当前状态，单选组读“已选中/未选中”。
  * - 连续滑块（ImeStepSlider 的百分比样式）：报成标准滑块，读屏上下滑一次调 10%。
  *   有档位列表的分档样式归 StepSlider，两边不重叠。
+ * - 智能联想三选一入口（复合版 ours.2 恢复 fork 通法四，上游重写时漏掉）：
+ *   行根补正名＋单选选中态，行内文本过白名单才绑。
  *
  * 只挂 AccessibilityDelegate、只在方法执行后补信息，不改豆包的点击、保存和界面。
  * 模块总开关关着就什么都不补。
@@ -33,6 +35,8 @@ object NativeSettingsA11y {
     private const val CHECKBOX_LIST = WIDGET_PKG + "ImeCheckBoxList"
     private const val SLIDER = WIDGET_PKG + "ImeStepSlider"
     private const val MAIN_FRAGMENT = "com.bytedance.android.input.fragment.settings.MainFragment"
+    private const val ASSO_FRAGMENT =
+        "com.bytedance.android.input.fragment.settings.IntelligentAssociationFragment"
     private const val CARD_ID_NAME = "settings_image_check_box"
 
     /** 首页被透明点击层整行盖住的三个开关 */
@@ -83,6 +87,7 @@ object NativeSettingsA11y {
         installSwitches()
         installCheckBoxes()
         installSliders()
+        installAssoEntries(cl)
         L.i("豆包设置页无障碍已装：行类 ${rowClasses.size}/3，复选框 ${checkboxCls != null}，滑块 ${sliderCls != null}")
     }
 
@@ -464,5 +469,71 @@ object NativeSettingsA11y {
         } catch (_: Throwable) {
         }
         return true
+    }
+
+    // ---------------- 智能联想三选一入口（fork 通法四恢复） ----------------
+    // 「智能联想」页每档一行：行根可点击、ImeCheckBox 只管勾选图、TextView
+    // 文本运行时写入（语音／超级联想／语音 + 超级联想）。读屏只读到无名
+    // 「样式一」。钩 fragment 写文本/刷勾选的 e0/g0 后置（1.5.13 ASC 核过
+    // 两法仍在、首参 binding），行内文本过 AssoEntryPolicy 白名单才给行根
+    // 挂 Delegate；标签与勾选态节点生成时现读，不合白名单静默不绑。
+
+    private fun installAssoEntries(cl: ClassLoader) {
+        val frag = Hooker.findClassQuiet(ASSO_FRAGMENT, cl) ?: run {
+            L.w("豆包设置页无障碍：找不到智能联想页，联想入口补名跳过")
+            return
+        }
+        val hook = SafeHook("NativeSettingsA11y.assoEntry", after = { p ->
+            val binding = p.args.getOrNull(0) ?: return@SafeHook
+            attachAssoRow(binding)
+        })
+        Hooker.byName(frag, "e0", hook)
+        Hooker.byName(frag, "g0", hook)
+    }
+
+    private fun attachAssoRow(binding: Any) {
+        try {
+            val root = XposedHelpers.callMethod(binding, "getRoot") as? View ?: return
+            if (!on(root.context)) return
+            if (root in attached) return
+            val labelView = findByEntryName(root, "check_box_text") as? TextView ?: return
+            val label = AssoEntryPolicy.labelFor(labelView.text?.toString()) ?: return
+            val cb = findByEntryName(root, "check_box") ?: return
+            if (!attached.add(root)) return
+            root.contentDescription = label
+            root.accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(
+                    host: View, info: AccessibilityNodeInfo
+                ) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    try {
+                        val live = AssoEntryPolicy.labelFor(labelView.text?.toString())
+                        info.contentDescription = live ?: label
+                        val checked = checkState(cb) ?: false
+                        info.className = "android.widget.RadioButton"
+                        info.isCheckable = true
+                        info.isChecked = checked
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            info.stateDescription = AssoEntryPolicy.stateText(checked)
+                        }
+                    } catch (t: Throwable) {
+                        L.hookError("NativeSettingsA11y.assoNode", t)
+                    }
+                }
+            }
+            L.i("联想栏入口已补名：$label")
+        } catch (t: Throwable) {
+            L.hookError("NativeSettingsA11y.attachAssoRow", t)
+        }
+    }
+
+    private fun findByEntryName(root: View, name: String): View? {
+        if (entryName(root) == name) return root
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                findByEntryName(root.getChildAt(i), name)?.let { return it }
+            }
+        }
+        return null
     }
 }

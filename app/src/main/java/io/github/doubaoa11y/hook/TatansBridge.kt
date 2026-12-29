@@ -47,6 +47,7 @@ object TatansBridge {
     private const val TX_ON_INPUT_MODE_CHANGED = 2
     private const val TX_SET_PASS_THROUGH = 3
     private const val TX_CLIP_PUSH = 4
+    private const val TX_PERFORM_CLICK = 7
     private const val TX_PERFORM_ACTION = 9
     private const val TX_SET_IME_CONNECTION = 10
     private const val ACTION_IME_EXPANDED = 10000
@@ -788,5 +789,37 @@ object TatansBridge {
             reply.recycle()
         }
         return ClipPushPolicy.classify(connected = true, transactOk = transactOk, errorKind = errorKind)
+    }
+
+    /**
+     * TX7 代点（复合版 ours.2 发送关键词）：请天坦读屏按词表顺序找同名
+     * 按钮代点（发送/评论/发表…），parcel 照我方 fork 实证形状——
+     * 接口令牌→writeStrongBinder(服务自己的 Binder)→writeStringList(词表)
+     * →transact(7, flags=0)→readException→readInt 非 0 即点上。
+     * 同步事务，须后台线程调用（读屏主线程忙时 transact 会等）。
+     * 代理路无此通道（同 TX4），remote 为 null 直接返回 false。
+     * 记账只记词数与结果，不记词表内容。
+     */
+    fun performClick(nodeTexts: List<String>): Boolean {
+        val b = remote ?: return false
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        var ok = false
+        try {
+            data.writeInterfaceToken(DESCRIPTOR)
+            data.writeStrongBinder(b)
+            data.writeStringList(nodeTexts)
+            if (b.transact(TX_PERFORM_CLICK, data, reply, 0)) {
+                reply.readException()
+                ok = reply.readInt() != 0
+            }
+        } catch (t: Throwable) {
+            L.e("天坦读屏 TX7 performClick 失败", t)
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+        L.i("[SEND-WORDS] TX7 词数=${nodeTexts.size} 结果=${if (ok) "点上" else "未找到"}")
+        return ok
     }
 }

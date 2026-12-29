@@ -21,6 +21,11 @@ object GesturePage {
         a.addKeys(root, "fsAssociateCandidate")
         a.addKeysNoHint(root, "fsCursorExplainWord", "fsCursorExplainLetter", "fsBoundarySpeakMode")
 
+        root.addView(a.heading("发送"))
+        root.addView(a.button("发送关键词") {
+            a.startActivity(Intent(a, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_PAGE, SettingsActivity.SEND_WORDS))
+        })
+
         root.addView(a.heading("编辑菜单"))
         root.addView(a.button("自定义编辑菜单") {
             a.startActivity(Intent(a, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_PAGE, SettingsActivity.EDITOPTS))

@@ -313,11 +313,38 @@ object KeyboardOps {
                     explicitAction == android.view.inputmethod.EditorInfo.IME_ACTION_GO
                 // 不对明确带 NO_ENTER_ACTION 且豆包自身也不认发送的框强发 IME_ACTION_SEND，
                 // 否则 Android TextView 默认兜底会直接收起键盘却发不出消息（如淘宝客服框）。
-                val dispatched = when {
-                    explicitAction != null -> curIc.performEditorAction(explicitAction) || dispatchHostSend()
-                    else -> dispatchHostSend()
+                // 无明确编辑器动作时先走发送关键词（ours.2）：评论/发表类按钮只有
+                // 读屏代点够得着，豆包原生发送入口够不着；桥没连或没点上再退原生路。
+                // 有明确动作但两路都调不动时，同样拿关键词兜底一发。
+                fun keywordRoute(onMiss: () -> Unit) {
+                    if (!TatansBridge.isConnected) {
+                        onMiss()
+                        return
+                    }
+                    val words = SendWordsPolicy.parse(Config.s(SendWordsPolicy.SP_KEY))
+                    Thread({
+                        val ok = try {
+                            TatansBridge.performClick(words)
+                        } catch (t: Throwable) {
+                            L.hookError("KeyboardOps.keywordSend", t)
+                            false
+                        }
+                        main.post {
+                            if (pendingSend !== token) return@post
+                            if (ok) main.postDelayed({ verify(1) }, 150L) else onMiss()
+                        }
+                    }, "send-words").apply { isDaemon = true }.start()
                 }
-                if (dispatched) main.postDelayed({ verify(1) }, 150L) else failure()
+                fun hostRoute() {
+                    val dispatched = when {
+                        explicitAction != null -> curIc.performEditorAction(explicitAction) || dispatchHostSend()
+                        else -> dispatchHostSend()
+                    }
+                    if (dispatched) main.postDelayed({ verify(1) }, 150L)
+                    else if (explicitAction != null) keywordRoute(onMiss = { failure() })
+                    else failure()
+                }
+                if (explicitAction == null) keywordRoute(onMiss = { hostRoute() }) else hostRoute()
             } catch (t: Throwable) { L.hookError("KeyboardOps.send", t); failure() }
         }
         return true

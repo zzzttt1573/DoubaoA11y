@@ -78,6 +78,128 @@ object SettingsBackup {
                 a.startActivity(Intent(a, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_PAGE, SettingsActivity.BACKUP_RESTORE))
             }
         })
+        fillNutstore(a, root)
+    }
+
+    /** 坚果云备份区（复合版 ours.2）：账号/应用密码、备份到坚果云、从坚果云恢复。 */
+    private fun fillNutstore(a: SettingsActivity, root: LinearLayout) {
+        root.addView(a.heading("坚果云备份"))
+        root.addView(
+            a.note(
+                "把同一份完整备份存到坚果云「豆包输入法无障碍/备份」文件夹，换手机也能恢复。" +
+                    "账号填坚果云登录邮箱；密码填第三方应用密码（坚果云账户信息→安全选项→添加应用密码），" +
+                    "不是登录密码。账号密码只存在本机，不进备份文件。"
+            )
+        )
+        val user = a.prefs.getString(NutstorePolicy.PREF_USER, "").orEmpty()
+        val hasPass = !a.prefs.getString(NutstorePolicy.PREF_PASS, "").isNullOrEmpty()
+        root.addView(a.button("坚果云账号：${if (user.isEmpty()) "未填写" else user}") {
+            promptCredential(a, "坚果云账号", "登录邮箱", user, password = false) { v ->
+                a.prefs.edit().putString(NutstorePolicy.PREF_USER, v.trim()).apply()
+                a.rebuild()
+                a.toast("账号已保存")
+            }
+        })
+        root.addView(a.button("坚果云应用密码：${if (hasPass) "已填写" else "未填写"}") {
+            promptCredential(a, "坚果云应用密码", "第三方应用密码，不是登录密码", "", password = true) { v ->
+                a.prefs.edit().putString(NutstorePolicy.PREF_PASS, v.trim()).apply()
+                a.rebuild()
+                a.toast("应用密码已保存")
+            }
+        })
+        root.addView(a.button("备份到坚果云") { backupToNutstore(a) })
+        root.addView(a.button("从坚果云恢复") { restoreFromNutstore(a) })
+    }
+
+    private fun promptCredential(
+        a: SettingsActivity,
+        title: String,
+        hint: String,
+        initial: String,
+        password: Boolean,
+        onOk: (String) -> Unit,
+    ) {
+        val input = EditText(a).apply {
+            setSingleLine()
+            setText(initial)
+            this.hint = hint
+            if (password) {
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                    android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            selectAll()
+        }
+        val d = AlertDialog.Builder(a)
+            .setTitle(title)
+            .setView(input)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("保存") { _, _ -> onOk(input.text.toString()) }
+            .create()
+        d.setOnDismissListener { if (dialogs[a] === d) dialogs.remove(a) }
+        dialogs[a] = d
+        d.show()
+    }
+
+    private fun nutstoreCredentials(a: SettingsActivity): NutstorePolicy.Check.Ok? =
+        when (val c = NutstorePolicy.checkCredentials(
+            a.prefs.getString(NutstorePolicy.PREF_USER, "").orEmpty(),
+            a.prefs.getString(NutstorePolicy.PREF_PASS, "").orEmpty(),
+        )) {
+            is NutstorePolicy.Check.Ok -> c
+            is NutstorePolicy.Check.Err -> {
+                a.toast(c.msg)
+                null
+            }
+        }
+
+    /** 先走完整导出打包到缓存文件，再上传坚果云；本地备份目录不落文件。 */
+    private fun backupToNutstore(a: SettingsActivity) {
+        val cred = nutstoreCredentials(a) ?: return
+        val name = "豆包无障碍备份_${AppStorage.timestamp()}.zip"
+        val tmp = File(a.cacheDir, "nutstore_up_${NativeBackupUi.randomToken()}.zip")
+        startUnifiedExport(a, tmp) { published ->
+            work(a, "正在上传坚果云") {
+                try {
+                    NutstoreWebDav.upload(cred.user, cred.pass, published, name)
+                } finally {
+                    published.delete()
+                }
+                return@work {
+                    showAlert(a, "备份成功", "完整备份已存到坚果云「豆包输入法无障碍/备份/$name」。")
+                }
+            }
+        }
+    }
+
+    /** 列坚果云备份，点选下载后走既有恢复确认流程。 */
+    private fun restoreFromNutstore(a: SettingsActivity) {
+        val cred = nutstoreCredentials(a) ?: return
+        work(a, "正在读取坚果云备份列表") {
+            val files = NutstoreWebDav.list(cred.user, cred.pass)
+            return@work {
+                if (files.isEmpty()) {
+                    showAlert(a, "坚果云上暂无备份", "「豆包输入法无障碍/备份」文件夹里没有备份文件，先备份一次。")
+                } else {
+                    val labels = files.map {
+                        "${it.name}\n${AppStorage.formatSize(it.size)}"
+                    }.toTypedArray()
+                    val d = AlertDialog.Builder(a)
+                        .setTitle("选择要恢复的坚果云备份")
+                        .setItems(labels) { _, which ->
+                            val remote = files[which]
+                            val tmp = File(a.cacheDir, "nutstore_down_${NativeBackupUi.randomToken()}.zip")
+                            work(a, "正在从坚果云下载") {
+                                NutstoreWebDav.download(cred.user, cred.pass, remote.name, tmp)
+                                return@work { startRestoreFromFile(a, tmp) }
+                            }
+                        }
+                        .setNegativeButton("取消", null)
+                        .create()
+                    dialogs[a] = d
+                    d.show()
+                }
+            }
+        }
     }
 
     fun fillRestoreList(a: SettingsActivity, root: LinearLayout) {
@@ -244,7 +366,7 @@ object SettingsBackup {
         return BackupFormat.encode(values, words, true)
     }
 
-    private fun startUnifiedExport(a: SettingsActivity, destFile: File) {
+    private fun startUnifiedExport(a: SettingsActivity, destFile: File, onPublished: ((File) -> Unit)? = null) {
         val moduleBytes = try {
             collectModuleSettings(a)
         } catch (_: Throwable) {
@@ -270,7 +392,8 @@ object SettingsBackup {
                     .setPositiveButton("仅导出模块设置") { _, _ ->
                         writeBackupFile(
                             a, destFile, moduleBytes, null,
-                            "已导出无障碍模块备份（未包含豆包原生设置）。"
+                            "已导出无障碍模块备份（未包含豆包原生设置）。",
+                            onPublished,
                         )
                     }
                     .create()
@@ -291,10 +414,14 @@ object SettingsBackup {
                     main.post {
                         dismissProgress(a, progress)
                         if (!a.isFinishing && !a.isDestroyed) {
-                            showAlert(
-                                a, "导出成功",
-                                "完整备份已保存（包含无障碍模块设置、音效与豆包原生设置）。\n保存位置：${AppStorage.displayPath(published)}\n$nativeMsg"
-                            )
+                            if (onPublished != null) {
+                                onPublished(published)
+                            } else {
+                                showAlert(
+                                    a, "导出成功",
+                                    "完整备份已保存（包含无障碍模块设置、音效与豆包原生设置）。\n保存位置：${AppStorage.displayPath(published)}\n$nativeMsg"
+                                )
+                            }
                         }
                     }
                 } catch (t: Throwable) {
@@ -310,12 +437,22 @@ object SettingsBackup {
         }
     }
 
-    private fun writeBackupFile(a: SettingsActivity, destFile: File, moduleBytes: ByteArray, nativeZip: File?, doneMsg: String) {
+    private fun writeBackupFile(
+        a: SettingsActivity,
+        destFile: File,
+        moduleBytes: ByteArray,
+        nativeZip: File?,
+        doneMsg: String,
+        onPublished: ((File) -> Unit)? = null,
+    ) {
         work(a, "正在导出备份") {
             val published = AppStorage.publish(destFile) { output ->
                 ZipBackup.write(output, moduleBytes, File(a.filesDir, "sounds"), nativeZip)
             }
-            return@work { showAlert(a, "导出成功", "$doneMsg\n保存位置：${AppStorage.displayPath(published)}") }
+            return@work {
+                if (onPublished != null) onPublished(published)
+                else showAlert(a, "导出成功", "$doneMsg\n保存位置：${AppStorage.displayPath(published)}")
+            }
         }
     }
 
