@@ -495,6 +495,14 @@ object VirtualKeys {
         if (v == null || (k == null && !holdIsVoice)) {
             return if (explorer) explore(root, ev, rx, ry) else false
         }
+        // stale hold 自愈：语音界面没显示、按住已超 5 秒，多半释放路径被绕过，
+        // 不清会吞掉一切悬停，候选抬手永远上不了屏
+        if (holdIsVoice && !voiceShown(v) && SystemClock.uptimeMillis() - holdDownTime > 5000L) {
+            L.a("语音：清除 stale 空格按住状态")
+            cancelHold()
+            current = null
+            return if (explorer) explore(root, ev, rx, ry) else false
+        }
         lastRawX = rx
         lastRawY = ry
         if (ev.actionMasked == MotionEvent.ACTION_HOVER_EXIT) {

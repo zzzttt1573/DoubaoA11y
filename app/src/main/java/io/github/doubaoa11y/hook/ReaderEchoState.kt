@@ -572,3 +572,35 @@ class VoiceStartSoundGate {
         soundPlayed = false
     }
 }
+
+/**
+ * 录音实例跟踪策略（ours.14）：ours.13 实例比对新开卡死路——迟到的预录音实例
+ * start 覆盖 active 指针，真 ASR 的 stop 被当旧实例忽略，泄漏实例永不 stop，
+ * recording/buffering 永久卡死，组字全被吞进 held，候选不上屏、打字不行。
+ * 裁决一律以 active 实例的真实 recordingState 为准，不只认指针相等。
+ */
+object RecorderTrackPolicy {
+    enum class Start { ADOPT, IGNORE_REENTRY }
+    enum class Stop { CLEAR, IGNORE }
+
+    fun decideStart(recording: Boolean, sameInstance: Boolean, activeStillRecording: Boolean): Start = when {
+        !recording -> Start.ADOPT
+        sameInstance -> Start.IGNORE_REENTRY
+        // 正在录的实例还活着：迟到实例不许覆盖指针、不许重 arm buffering
+        activeStillRecording -> Start.IGNORE_REENTRY
+        // 指针指向的实例已死：新实例接管
+        else -> Start.ADOPT
+    }
+
+    fun decideStop(recording: Boolean, sameInstance: Boolean, activeStillRecording: Boolean): Stop = when {
+        !recording -> Stop.IGNORE
+        sameInstance -> Stop.CLEAR
+        // 旧实例 stop、active 还在录：忽略（预录音先停、ASR 继续）
+        activeStillRecording -> Stop.IGNORE
+        // active 已死却没清标志：任何 stop 都清，防 stale 卡死
+        else -> Stop.CLEAR
+    }
+
+    fun shouldHealOnManualInput(recording: Boolean, activeStillRecording: Boolean): Boolean =
+        recording && !activeStillRecording
+}

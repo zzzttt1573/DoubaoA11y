@@ -9,8 +9,8 @@ package io.github.doubaoa11y
  */
 object ConfigSpec {
     /** 模块自己的版本（build.gradle.kts 从这里读） */
-    const val MODULE_VERSION_CODE = 75
-    const val MODULE_VERSION_NAME = "3.3.5-ours.13"
+    const val MODULE_VERSION_CODE = 76
+    const val MODULE_VERSION_NAME = "3.3.5-ours.14"
 
     const val TARGET_PACKAGE = "com.bytedance.android.doubaoime"
     const val QQ_GROUP_NAME = "乐天的居家小屋"

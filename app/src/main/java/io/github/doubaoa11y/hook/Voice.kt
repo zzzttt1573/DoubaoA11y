@@ -194,6 +194,13 @@ object Voice {
 
     /** 新的手动输入结束上一录音的回声事务，避免同一句正常再输入被吞。 */
     fun onManualInput() {
+        if (RecorderTrackPolicy.shouldHealOnManualInput(recording, activeStillRecording())) {
+            // recording 标志 stale（实例已死没清）：手动打字时自愈，不然组字全被吞
+            L.a("语音：手动输入自愈 stale recording 标志")
+            recording = false
+            activeRecorder = null
+            synchronized(soundGate) { soundGate.onStopOrDiscard() }
+        }
         if (recording) return
         if (buffering) { flush("手动输入"); end("手动输入") }
         expectedFinalCommit = null
@@ -255,8 +262,20 @@ object Voice {
         if (expectedFinalCommit == text) expectedFinalCommit = null
     }
 
+    private fun activeStillRecording(): Boolean = try {
+        activeRecorder?.get()?.recordingState == AudioRecord.RECORDSTATE_RECORDING
+    } catch (_: Throwable) { false }
+
     private fun onStart(rec: AudioRecord) {
-        if (recording && activeRecorder?.get() === rec) return
+        val decision = RecorderTrackPolicy.decideStart(
+            recording = recording,
+            sameInstance = activeRecorder?.get() === rec,
+            activeStillRecording = activeStillRecording(),
+        )
+        if (decision == RecorderTrackPolicy.Start.IGNORE_REENTRY) {
+            L.i("语音：忽略迟到录音实例的 start，不覆盖正在录的实例")
+            return
+        }
         activeRecorder = java.lang.ref.WeakReference(rec)
         val playSound = synchronized(soundGate) {
             soundGate.onRecordStart(SystemClock.uptimeMillis())
@@ -302,7 +321,12 @@ object Voice {
 
     private fun onStop(rec: AudioRecord?) {
         val cur = activeRecorder?.get()
-        if (rec != null && cur != null && cur !== rec) {
+        val decision = RecorderTrackPolicy.decideStop(
+            recording = recording,
+            sameInstance = rec == null || cur == null || cur === rec,
+            activeStillRecording = activeStillRecording(),
+        )
+        if (decision == RecorderTrackPolicy.Stop.IGNORE) {
             L.i("语音：忽略旧录音实例的 stop 回调")
             return
         }

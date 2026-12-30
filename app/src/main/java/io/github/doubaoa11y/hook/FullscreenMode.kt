@@ -87,6 +87,8 @@ object FullscreenMode {
                 } else if (active || layer != null) {
                     if (VirtualKeys.voiceHeld()) {
                         L.i("空格语音进行中，延后关闭上半屏手势（$why）")
+                        // 延后必须有重试：hold 若 stale 没人再触发，层会永久不撤
+                        main.postDelayed({ onCandidateStateChanged("延后重试") }, 1000L)
                     } else {
                         detach("候选结束关闭上半屏手势（$why）")
                     }
