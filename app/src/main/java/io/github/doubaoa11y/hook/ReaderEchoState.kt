@@ -638,4 +638,18 @@ object CandidateCommitPolicy {
     /** 摸选期间快照更新：词还在当前表里就接受，不因序号变化判死。 */
     fun acceptTouched(editorSame: Boolean, snapshotSame: Boolean, wordPresent: Boolean): Boolean =
         editorSame && wordPresent
+
+    enum class Dispatch { TOUCH_INNER, TOUCH_ITEM }
+
+    /**
+     * ours.16：候选上屏绝不走 wrapper performClick。1.5.13 wrapper 的
+     * OnClickListener（lm.g）守无障碍焦点状态（isAccessibilityFocused/
+     * CandidateDrawRecyclerView.f/g/h/j），模块手势路不给候选无障碍焦点，
+     * performClick 被静默吞（日志无失败行、commit 永不落字；emoji 类
+     * 型豁免所以偶能成）。官方自己的点击路（views.f.invoke）是校验后对
+     * 内层 CandidateItemView dispatchTouchEvent DOWN/UP，触发
+     * OnCandidateButtonDown/Up 原生对。照官方路走内层触摸。
+     */
+    fun dispatch(hasInnerChild: Boolean, wrapperClickable: Boolean): Dispatch =
+        if (hasInnerChild) Dispatch.TOUCH_INNER else Dispatch.TOUCH_ITEM
 }

@@ -73,6 +73,24 @@ class CandidateCommitPolicyTest {
         )
     }
 
+    @Test fun candidateCommitDispatchesTouchToInnerViewNotWrapperPerformClick() {
+        // 1.5.13 wrapper OnClickListener (lm.g) guards on accessibility-focus
+        // state the module never grants; official click path (views.f) instead
+        // dispatchTouchEvent DOWN/UP to the inner candidate view.
+        assertEquals(
+            CandidateCommitPolicy.Dispatch.TOUCH_INNER,
+            CandidateCommitPolicy.dispatch(hasInnerChild = true, wrapperClickable = true),
+        )
+        assertEquals(
+            CandidateCommitPolicy.Dispatch.TOUCH_ITEM,
+            CandidateCommitPolicy.dispatch(hasInnerChild = false, wrapperClickable = true),
+        )
+        assertEquals(
+            CandidateCommitPolicy.Dispatch.TOUCH_ITEM,
+            CandidateCommitPolicy.dispatch(hasInnerChild = false, wrapperClickable = false),
+        )
+    }
+
     @Test fun touchedCommitAcceptsWordStillPresentAfterSnapshotChange() {
         assertEquals(true, CandidateCommitPolicy.acceptTouched(
             editorSame = true, snapshotSame = false, wordPresent = true,

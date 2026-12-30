@@ -2057,18 +2057,36 @@ object VirtualKeys {
                         "findViewHolderForAdapterPosition", position) else null
                     if (holder != null && de.robv.android.xposed.XposedHelpers.getObjectField(holder, "itemView") === item) {
                         dispatch {
-                            if (item.isClickable) item.performClick()
-                            else {
-                                val now = SystemClock.uptimeMillis()
-                                fun send(action: Int): Boolean {
-                                    val ev = MotionEvent.obtain(now, now, action, item.x + item.width / 2f, item.y + item.height / 2f, 0)
-                                    return try { rv.dispatchTouchEvent(ev) } finally { ev.recycle() }
-                                }
-                                if (!send(MotionEvent.ACTION_DOWN)) false
-                                else if (valid() && item.parent === rv && matchesCandidateText(item, word) &&
+                            // ours.16：照官方 views.f 路——对内层候选 view 合成
+                            // DOWN/UP 触摸，绝不 wrapper performClick（lm.g 守
+                            // 无障碍焦点、静默吞点击，见 CandidateCommitPolicy）。
+                            val inner = (item as? android.view.ViewGroup)
+                                ?.takeIf { it.childCount > 0 }?.getChildAt(0)
+                                ?.takeIf { it.width > 0 && it.height > 0 && it.isShown }
+                            val mode = CandidateCommitPolicy.dispatch(
+                                hasInnerChild = inner != null,
+                                wrapperClickable = item.isClickable,
+                            )
+                            val target = if (mode == CandidateCommitPolicy.Dispatch.TOUCH_INNER) inner!! else item
+                            L.a("候选上屏派发 mode=$mode target=${target.javaClass.simpleName} index=$index")
+                            val now = SystemClock.uptimeMillis()
+                            fun send(action: Int): Boolean {
+                                val ev = MotionEvent.obtain(
+                                    now, now, action,
+                                    target.width / 2f, target.height / 2f, 0,
+                                )
+                                return try { target.dispatchTouchEvent(ev) } finally { ev.recycle() }
+                            }
+                            injecting = true
+                            try {
+                                if (!send(MotionEvent.ACTION_DOWN)) {
+                                    send(MotionEvent.ACTION_CANCEL); false
+                                } else if (valid() && item.parent === rv && matchesCandidateText(item, word) &&
                                     (!exactPosition || de.robv.android.xposed.XposedHelpers.callMethod(rv, "getChildAdapterPosition", item) == index))
                                     send(MotionEvent.ACTION_UP)
                                 else { send(MotionEvent.ACTION_CANCEL); false }
+                            } finally {
+                                injecting = false
                             }
                         }
                         return
