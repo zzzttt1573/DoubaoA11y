@@ -9,8 +9,8 @@ package io.github.doubaoa11y
  */
 object ConfigSpec {
     /** 模块自己的版本（build.gradle.kts 从这里读） */
-    const val MODULE_VERSION_CODE = 63
-    const val MODULE_VERSION_NAME = "3.4.0"
+    const val MODULE_VERSION_CODE = 66
+    const val MODULE_VERSION_NAME = "3.4.1 beta 3"
 
     const val TARGET_PACKAGE = "com.bytedance.android.doubaoime"
     const val QQ_GROUP_NAME = "乐天的居家小屋"
@@ -87,10 +87,11 @@ object ConfigSpec {
     const val CMD_RESET = "reset"
     const val CMD_EDIT_ADD = "editAdd"
     const val CMD_EDIT_REMOVE = "editRemove"
-    /** 问题反馈：豆包把日志复制到剪贴板、存到“下载”文件夹、清空 */
+    /** 问题反馈：豆包把日志复制到剪贴板、存到“下载”文件夹、清空、退出安全模式 */
     const val CMD_LOG_COPY = "logCopy"
     const val CMD_LOG_SAVE = "logSave"
     const val CMD_LOG_CLEAR = "logClear"
+    const val CMD_EXIT_SAFE_MODE = "exitSafeMode"
     /** 豆包原生设置离线备份/恢复 */
     const val CMD_NATIVE_SCAN = "nativeScan"
     const val CMD_NATIVE_BACKUP = "nativeBackup"

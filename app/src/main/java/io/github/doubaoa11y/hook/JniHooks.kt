@@ -34,6 +34,44 @@ object JniHooks {
         get() = resolveStaticInt("KEY_STOP_RECORD", isStart = false)
 
     private val main = Handler(Looper.getMainLooper())
+    private val nativeReadyLock = Any()
+    private val nativeReadyCallbacks = ArrayList<(Class<*>) -> Unit>()
+    @Volatile
+    private var nativeHooksInstalled = false
+
+    /**
+     * 注册需在 libkeyboard.so 完成 RegisterNatives 后才挂载的 KeyboardJni native 钩子。
+     * Android 11（API 30）+ LSPatch/Vector 在 RegisterNatives 之前 hook 动态注册的 native 方法时，
+     * backup ArtMethod 会停留在 art_jni_dlsym_lookup_stub，调用原方法必抛 UnsatisfiedLinkError。
+     */
+    fun onNativeReady(action: (Class<*>) -> Unit) {
+        val runNow: Class<*>? = synchronized(nativeReadyLock) {
+            if (nativeHooksInstalled) jniClass
+            else {
+                nativeReadyCallbacks.add(action)
+                null
+            }
+        }
+        if (runNow != null) {
+            try { action(runNow) } catch (t: Throwable) { L.hookError("JniHooks.onNativeReady", t) }
+        }
+    }
+
+    private fun triggerNativeReady(c: Class<*>) {
+        val pending: List<(Class<*>) -> Unit> = synchronized(nativeReadyLock) {
+            if (nativeHooksInstalled) return
+            nativeHooksInstalled = true
+            nativeReadyCallbacks.toList().also { nativeReadyCallbacks.clear() }
+        }
+        L.i("JniHooks：KeyboardJni 已完成初始化与 RegisterNatives，开始延迟挂载 ${pending.size} 组 native 钩子")
+        for (cb in pending) {
+            try {
+                cb(c)
+            } catch (t: Throwable) {
+                L.hookError("JniHooks.nativeReady", t)
+            }
+        }
+    }
 
     private fun hasDeclaredField(cls: Class<*>, name: String): Boolean = try {
         cls.getDeclaredField(name)
@@ -93,10 +131,16 @@ object JniHooks {
             }))
         }
 
-        // 调试：豆包自己加载更多候选时的参数（Java 调原生的实例方法）
-        Hooker.byName(c, "onCandidateBarCandidateLoadMore", SafeHook("KeyboardJni.loadMore", before = { p ->
-            if (A11yState.recording && Config.b("logJni")) L.i("JNI onCandidateBarCandidateLoadMore ${Fmt.args(p.args)}")
+        // 非 native 的静态回调与 Java 入口可在加载期安全挂载；
+        // 所有 KeyboardJni native 方法必须等到 getKeyboardJni() 首次返回（此时 KeyboardJni.<clinit>
+        // 中的 System.loadLibrary("keyboard") 与 RegisterNatives 已全部完成且类初始化锁已释放）再挂载。
+        Hooker.method(c, "getKeyboardJni", emptyArray(), SafeHook("KeyboardJni.getKeyboardJni", after = { p ->
+            if (p.throwable == null && p.result != null) {
+                triggerNativeReady(c)
+            }
         }))
+
+        onNativeReady { cls -> installNativeHooks(cls) }
 
         // 空格长按在语音启动前取消后：
         // 1) 拦住原生层残留 100ms 定时器发出的预录音 KEY_START_RECORD(32)，避免幽灵提示音和 AudioRecord 泄漏；
@@ -137,12 +181,6 @@ object JniHooks {
             Hooker.byName(c, "StartAsrOnSpaceLPress", spaceAsrGuard)
         }
 
-        // 手写落笔完成发起识别：无论是否经过直接触摸通道，均在此标记手写会话与输入活跃时间，
-        // 避免长耗时落笔导致随后 setComposingText/onUpdateSelection 被误判为外部光标移动，或被 movedOnSinceTap 吞读首候选。
-        Hooker.byName(c, "recognizeHandwriting", SafeHook("candidate.handwriting", before = {
-            if (A11yState.recording) Candidates.markHandwriting()
-        }))
-
         // 候选栏更新：朗读第一个候选
         Hooker.byName(c, "notifyCandidateBarSnapshot", SafeHook("candidate.speak", after = { p ->
             Candidates.onSnapshot(p.args)
@@ -173,17 +211,6 @@ object JniHooks {
             L.hookError("boardTypeChanged.names", t)
             emptySet()
         }
-        // 捕获豆包用户词库 owner 路径供常用语手势直连读取
-        if ("initKeyboard" in declared) {
-            Hooker.byName(c, "initKeyboard", SafeHook("KeyboardJni.initKeyboard", before = { p ->
-                PhraseNav.onInitKeyboard(p.args)
-            }))
-        }
-        if ("upgradeCommonPhraseDict" in declared) {
-            Hooker.byName(c, "upgradeCommonPhraseDict", SafeHook("KeyboardJni.upgradeCommonPhraseDict", before = { p ->
-                PhraseNav.onOwnerUpdated(p.args)
-            }))
-        }
         val lambdaName = listOf("lambda\$onKeyboardBoardTypeChanged\$49", "lambda\$onKeyboardBoardTypeChanged\$51")
             .firstOrNull { it in declared }
             ?: declared.firstOrNull { it.startsWith("lambda\$onKeyboardBoardTypeChanged\$") }
@@ -195,6 +222,36 @@ object JniHooks {
             // 降级：自己 post 一次
             Hooker.byName(c, "onKeyboardBoardTypeChanged", SafeHook("boardTypeChanged.post", after = { _ ->
                 if (A11yState.recording && Config.b("queryNative")) main.postDelayed({ queryBoardType("键盘切换后(降级)") }, 50)
+            }))
+        }
+    }
+
+    /** 仅在 KeyboardJni.<clinit>() 完成 libkeyboard.so RegisterNatives 之后调用，避免 Android 11 UnsatisfiedLinkError。 */
+    private fun installNativeHooks(c: Class<*>) {
+        val declared = try {
+            c.declaredMethods.map { it.name }.toSet()
+        } catch (t: Throwable) {
+            L.hookError("JniHooks.nativeNames", t)
+            emptySet()
+        }
+        if ("onCandidateBarCandidateLoadMore" in declared) {
+            Hooker.byName(c, "onCandidateBarCandidateLoadMore", SafeHook("KeyboardJni.loadMore", before = { p ->
+                if (A11yState.recording && Config.b("logJni")) L.i("JNI onCandidateBarCandidateLoadMore ${Fmt.args(p.args)}")
+            }))
+        }
+        if ("recognizeHandwriting" in declared) {
+            Hooker.byName(c, "recognizeHandwriting", SafeHook("candidate.handwriting", before = {
+                if (A11yState.recording) Candidates.markHandwriting()
+            }))
+        }
+        if ("initKeyboard" in declared) {
+            Hooker.byName(c, "initKeyboard", SafeHook("KeyboardJni.initKeyboard", before = { p ->
+                PhraseNav.onInitKeyboard(p.args)
+            }))
+        }
+        if ("upgradeCommonPhraseDict" in declared) {
+            Hooker.byName(c, "upgradeCommonPhraseDict", SafeHook("KeyboardJni.upgradeCommonPhraseDict", before = { p ->
+                PhraseNav.onOwnerUpdated(p.args)
             }))
         }
     }

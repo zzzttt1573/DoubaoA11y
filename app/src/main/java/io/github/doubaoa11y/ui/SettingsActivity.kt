@@ -326,7 +326,8 @@ class SettingsActivity : Activity() {
                                       val extras: Bundle? = null, val freshForLayout: Boolean = false) {
         fun forPolicy() = HomeStatusPolicy.Receipt(
             kind, message, (extras?.get("moduleVersion") as? Int)?.takeIf { it >= 0 },
-            ModuleRuntime.fromWire(extras?.getString(ModuleRuntime.EXTRA)), extras?.get("active") as? Boolean
+            ModuleRuntime.fromWire(extras?.getString(ModuleRuntime.EXTRA)), extras?.get("active") as? Boolean,
+            extras?.getBoolean("safeMode", false) == true
         )
     }
 
@@ -377,6 +378,7 @@ class SettingsActivity : Activity() {
         val runtime = receipt.forPolicy()
         val normalRunning = runtime.kind == HomeStatusPolicy.ReceiptKind.SUCCESS &&
             !decision.officialA11yBlocked &&
+            !decision.safeMode &&
             decision.warning == null && decision.action == null &&
             runtime.version == ConfigSpec.MODULE_VERSION_CODE &&
             (runtime.active == true || !prefs.getBoolean("moduleOn", true))
@@ -412,6 +414,7 @@ class SettingsActivity : Activity() {
         }
         val titleText = when {
             decision.officialA11yBlocked -> "当前豆包版本无法使用本模块"
+            decision.safeMode -> "已进入防闪退安全模式"
             decision.warning != null -> "模块版本不一致"
             else -> "模块尚未正常运行"
         }
@@ -434,11 +437,18 @@ class SettingsActivity : Activity() {
             box.addView(button(action.label) {
                 if (action == HomeStatusPolicy.Action.COPY_QQ) {
                     copyQqGroup()
+                } else if (action == HomeStatusPolicy.Action.COPY_CRASH_LOG) {
+                    send(ConfigSpec.CMD_LOG_COPY)
                 } else {
                     dismissedAbnormalText = decision.text
                     dismissStatusDialog()
                     performStatusAction(decision)
                 }
+            })
+        }
+        if (decision.safeMode) {
+            box.addView(button("退出安全模式重试") {
+                send(ConfigSpec.CMD_EXIT_SAFE_MODE)
             })
         }
         if (action == null || action != HomeStatusPolicy.Action.RETRY) {
@@ -477,6 +487,7 @@ class SettingsActivity : Activity() {
             HomeStatusPolicy.Action.FORCE_STOP -> Updater.openDoubaoInfo(this)
             HomeStatusPolicy.Action.ACCESSIBILITY -> runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
             HomeStatusPolicy.Action.COPY_QQ -> copyQqGroup()
+            HomeStatusPolicy.Action.COPY_CRASH_LOG -> send(ConfigSpec.CMD_LOG_COPY)
             HomeStatusPolicy.Action.RETRY -> send(ConfigSpec.CMD_STATUS)
             null -> Unit
         }

@@ -166,6 +166,10 @@ object ToolbarInject {
     private var optionItemClass: Class<*>? = null
     private var pageViewHolderClass: Class<*>? = null
     private var idleViewClass: Class<*>? = null
+    @Volatile
+    private var hostClassLoader: ClassLoader? = null
+    @Volatile
+    private var voiceSendHooksInstalled = false
     private var idleDispatchMethod: java.lang.reflect.Method? = null
     private var idleDispatchResolved = false
     private var registeredInIconMap = false
@@ -183,11 +187,23 @@ object ToolbarInject {
     private fun modulePageCount(): Int = if (tools.isEmpty()) 0 else (tools.size + 7) / 8
 
     fun install(cl: ClassLoader) {
-        installJniHooks(cl)
+        hostClassLoader = cl
+        // KeyboardJni 上的 6 个定制工具栏方法均为动态注册的 native 方法，
+        // 必须延迟到 KeyboardJni.<clinit>() 完成 libkeyboard.so RegisterNatives 之后再挂载。
+        JniHooks.onNativeReady { jniCls -> installJniHooks(jniCls) }
         installIdleViewHooks(cl)
-        installVoiceSendHooks(cl)
         installTooltipHooks(cl)
         installPagerAdapterHooks(cl)
+    }
+
+    /**
+     * 在 ImeService.onCreate() 之后执行工具栏图标注册：
+     * - 禁止在 handleLoadPackage 阶段扫描 CandidateIdleView 关联类的静态 Map（避免提前触发 <clinit>）；
+     * - 暂不对高频极短 final 方法 ImeKv$b.a 下 ART Hook，防止部分 Android 11 机型发生 native 闪退，
+     *   isVoiceSendEnabled() 返回 null 自动降级播报“说完即发”。
+     */
+    fun onHostReady() {
+        idleViewClass?.let { registerInNativeIconMap(it) }
     }
 
     /**
@@ -306,8 +322,7 @@ object ToolbarInject {
 
     // ==================== 1. KeyboardJni 原生配置与编辑事务 ====================
 
-    private fun installJniHooks(cl: ClassLoader) {
-        val jniCls = Hooker.findClassQuiet(JniHooks.CLS, cl) ?: return
+    private fun installJniHooks(jniCls: Class<*>) {
 
         Hooker.method(jniCls, "enterCustomizeToolbar", emptyArray(),
             SafeHook("ToolbarInject.enterCustomize", before = {
@@ -537,7 +552,6 @@ object ToolbarInject {
             return
         }
         idleViewClass = idleCls
-        registerInNativeIconMap(idleCls)
 
         // 按钮绑定方法 r(ImageView, jl.a, boolean, boolean, boolean)
         val bindMethods = idleCls.declaredMethods.filter { m ->
@@ -554,6 +568,7 @@ object ToolbarInject {
             for (m in bindMethods) {
                 L.i("ToolbarInject：找到顶部按钮绑定方法 ${m.name}")
                 bindInstalled = Hooker.hookMember(m, SafeHook("ToolbarInject.bindButton", after = { p ->
+                    if (!registeredInIconMap) registerInNativeIconMap(idleCls)
                     val iv = p.args[0] as? ImageView ?: return@SafeHook
                     applyCustomToolbarButton(iv)
                 })) || bindInstalled
@@ -566,6 +581,7 @@ object ToolbarInject {
             }
             for (m in createMethods) {
                 bindInstalled = Hooker.hookMember(m, SafeHook("ToolbarInject.createButton", after = { p ->
+                    if (!registeredInIconMap) registerInNativeIconMap(idleCls)
                     val iv = p.result as? ImageView ?: return@SafeHook
                     applyCustomToolbarButton(iv)
                 })) || bindInstalled

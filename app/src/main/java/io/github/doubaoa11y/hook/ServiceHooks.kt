@@ -23,6 +23,36 @@ object ServiceHooks {
     private var editorIdentity: String? = null
     private var editorConnection: android.view.inputmethod.InputConnection? = null
 
+    /**
+     * 防闪退安全模式最小化挂载：不安装任何键盘绘制/输入/候选/手势/工具栏业务 hook，
+     * 仅挂接 Application.onCreate 与 ImeService.onCreate 以尽早初始化 LogStore 并注册日志/状态广播，
+     * 让豆包以纯净原版形态弹出键盘，并支持用户在模块首页一键复制 Android 11+ 系统崩溃日志。
+     */
+    fun installSafeMode(cl: ClassLoader) {
+        Hooker.method(android.app.Application::class.java, "onCreate", arrayOf(),
+            SafeHook("SafeMode.Application.onCreate", after = { p ->
+                (p.thisObject as? Context)?.let { initSafeMode(it) }
+            }))
+        val c = Hooker.findClassQuiet(CLS, cl) ?: return
+        Hooker.method(c, "onCreate", arrayOf(), SafeHook("SafeMode.ImeService.onCreate", after = { p ->
+            (p.thisObject as? Context)?.let { initSafeMode(it) }
+        }))
+    }
+
+    private fun initSafeMode(service: Context) {
+        val ctx = service.applicationContext ?: service
+        appContext = ctx
+        ensureCommandReceiver(ctx)
+        if (initialized) return
+        guarded("SafeMode.hostVersion") {
+            val pi = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+            hostVersion = if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
+        }
+        guarded("SafeMode.LogStore.init") { LogStore.init(ctx) }
+        initialized = true
+        L.w("防闪退安全模式已就绪（原因=${BootGuard.reason}，仅保留日志采集与状态广播）")
+    }
+
     fun install(cl: ClassLoader) {
         val c = Hooker.findClass(CLS, cl) ?: return
         Hooker.method(c, "onCreate", arrayOf(), SafeHook("ImeService.onCreate", after = { p ->
@@ -293,9 +323,11 @@ object ServiceHooks {
         guarded("ClipboardNav.init") { ClipboardNav.init(ctx) }
         guarded("PhraseNav.init") { PhraseNav.init(ctx) }
         guarded("TatansBridge.init") { TatansBridge.init(ctx) }
+        guarded("ToolbarInject.onHostReady") { ToolbarInject.onHostReady() }
         guarded("ServiceHooks.screenReceiver") { registerScreenReceiver(ctx) }
         guarded("JniHooks.traceAll") { if (Config.b("traceAllJni")) JniHooks.installTraceAll() }
         initialized = true
+        main.postDelayed({ BootGuard.markHealthy(ctx) }, 5000L)
         L.i("模块初始化结束。${versionInfo(ctx)}。${A11yState.describe()}。${Hooker.summary()}。设置：${Config.summary()}")
     }
 
@@ -356,10 +388,14 @@ object ServiceHooks {
             putString(io.github.doubaoa11y.SponsorPromptPolicy.EXTRA_ACTIVE_DATES, UsageTracker.datesCsv(context))
         }
         putInt("moduleVersion", ConfigSpec.MODULE_VERSION_CODE)
-        putBoolean("active", VirtualKeys.enabled)
-        putBoolean("sync_upperGestureOn", Config.upperOn)
-        putInt("sync_upperGestureMode", Config.i("upperGestureMode").let { if (it == ConfigSpec.UPPER_ON) ConfigSpec.UPPER_ON else ConfigSpec.UPPER_CANDIDATES })
-        for (key in ConfigSpec.TOOLBAR_TOGGLE_KEYS) putBoolean("sync_$key", Config.b(key))
+        putBoolean("active", if (BootGuard.active) false else VirtualKeys.enabled)
+        putBoolean("safeMode", BootGuard.active)
+        if (BootGuard.active) putString("safeModeReason", BootGuard.reason)
+        if (!BootGuard.active) {
+            putBoolean("sync_upperGestureOn", Config.upperOn)
+            putInt("sync_upperGestureMode", Config.i("upperGestureMode").let { if (it == ConfigSpec.UPPER_ON) ConfigSpec.UPPER_ON else ConfigSpec.UPPER_CANDIDATES })
+            for (key in ConfigSpec.TOOLBAR_TOGGLE_KEYS) putBoolean("sync_$key", Config.b(key))
+        }
     }
 
     private fun registerReceiver(ctx: Context) {
@@ -408,6 +444,48 @@ object ServiceHooks {
                         }, "DoubaoNativeBackup").start()
                         return
                     }
+                    if (BootGuard.active) {
+                        if (cmd == ConfigSpec.CMD_LOG_COPY) {
+                            val ordered = isOrderedBroadcast
+                            val extras = if (ordered) statusExtras(ctx, intent) else null
+                            val pending = goAsync()
+                            Thread({
+                                try {
+                                    val message = LogStore.copy(ctx)
+                                    if (ordered) {
+                                        pending.resultCode = Activity.RESULT_OK
+                                        pending.resultData = message
+                                        pending.setResultExtras(extras)
+                                    }
+                                } catch (t: Throwable) {
+                                    L.hookError("ServiceHooks.safeMode.logCopy", t)
+                                    if (ordered) {
+                                        pending.resultCode = Activity.RESULT_OK
+                                        pending.resultData = "复制日志失败：${t.message ?: t.javaClass.simpleName}"
+                                        pending.setResultExtras(extras)
+                                    }
+                                } finally {
+                                    pending.finish()
+                                }
+                            }, "DoubaoSafeLogCopy").start()
+                            return
+                        }
+                        val safeMsg = when (cmd) {
+                            ConfigSpec.CMD_LOG_SAVE -> LogStore.save(ctx)
+                            ConfigSpec.CMD_LOG_CLEAR -> LogStore.clear()
+                            ConfigSpec.CMD_EXIT_SAFE_MODE -> {
+                                if (BootGuard.exitSafeMode(ctx)) "已重置安全模式标记。请强行停止豆包输入法后再弹出一次键盘以恢复正常模式。"
+                                else "重置安全模式标记失败，请稍后重试。"
+                            }
+                            else -> shortStatus(ctx)
+                        }
+                        if (isOrderedBroadcast) {
+                            resultCode = Activity.RESULT_OK
+                            resultData = safeMsg
+                            setResultExtras(statusExtras(ctx, intent))
+                        }
+                        return
+                    }
                     handle(intent)
                     if (cmd == ConfigSpec.CMD_LOG_COPY) {
                         val ordered = isOrderedBroadcast
@@ -439,6 +517,10 @@ object ServiceHooks {
                         ConfigSpec.CMD_EDIT_REMOVE -> EditHooks.setToolbar(false)
                         ConfigSpec.CMD_LOG_SAVE -> LogStore.save(ctx)
                         ConfigSpec.CMD_LOG_CLEAR -> LogStore.clear()
+                        ConfigSpec.CMD_EXIT_SAFE_MODE -> {
+                            BootGuard.exitSafeMode(ctx)
+                            "当前未处于安全模式，已清空启动计数。"
+                        }
                         ConfigSpec.CMD_NATIVE_SCAN -> NativeBackup.scanDataTree(ctx)
                         ConfigSpec.CMD_NATIVE_RESTORE_STATUS -> NativeBackup.readRestoreStatus(ctx)
                         else -> null
@@ -547,6 +629,9 @@ object ServiceHooks {
 
     /** 设置页显示的简短状态：模块是否生效、豆包版本、读屏和触摸浏览 */
     fun shortStatus(ctx: Context): String {
+        if (BootGuard.active) {
+            return "已自动进入防闪退安全模式（仅保留日志采集，暂停无障碍接管）。"
+        }
         val ver = try {
             val pi = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
             val code = if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()

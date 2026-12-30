@@ -1,3 +1,4 @@
+import io.github.doubaoa11y.BootGuardPolicy;
 import io.github.doubaoa11y.ConfigSpec;
 import io.github.doubaoa11y.ModuleRuntime;
 import io.github.doubaoa11y.patch.ApkPatcher.DoubaoStatus;
@@ -96,8 +97,51 @@ class HomeStatusCheck {
         check(wizard(PatchKind.EXTERNAL_INTEGRATED, true, true, true) == PatchWizardPolicy.Stage.OTHER_PATCHED_UNINSTALL,
                 "external package offered local update");
         checkOfficialA11yBlock();
+        checkBootGuardAndSafeMode();
         checkProbeOrder();
         System.out.println("PASS HomeStatusCheck");
+    }
+
+    private static void checkBootGuardAndSafeMode() {
+        long t0 = 1_000_000L;
+        BootGuardPolicy.Decision d1 = BootGuardPolicy.onMainProcessStart(null, CURRENT, t0);
+        check(!d1.getEnterSafeMode() && d1.getNext().getFails() == 1, "start 1 failed");
+        BootGuardPolicy.Decision d2 = BootGuardPolicy.onMainProcessStart(d1.getNext(), CURRENT, t0 + 5_000L);
+        check(!d2.getEnterSafeMode() && d2.getNext().getFails() == 2, "start 2 failed");
+        BootGuardPolicy.Decision d3 = BootGuardPolicy.onMainProcessStart(d2.getNext(), CURRENT, t0 + 10_000L);
+        check(!d3.getEnterSafeMode() && d3.getNext().getFails() == 3, "start 3 failed");
+        BootGuardPolicy.Decision d4 = BootGuardPolicy.onMainProcessStart(d3.getNext(), CURRENT, t0 + 15_000L);
+        check(d4.getEnterSafeMode() && d4.getNext().getSafeMode(), "4th start within window must enter safe mode");
+        check(BootGuardPolicy.isSubProcessSafeMode(d4.getNext(), CURRENT), "sub process should mirror safe mode");
+
+        // Safe mode persists across window until user exits or upgrades
+        BootGuardPolicy.Decision d5 = BootGuardPolicy.onMainProcessStart(d4.getNext(), CURRENT, t0 + 600_000L);
+        check(d5.getEnterSafeMode() && d5.getNext().getSafeMode(), "safe mode must persist");
+
+        // Encode / decode round-trip
+        BootGuardPolicy.State decoded = BootGuardPolicy.decode(BootGuardPolicy.encode(d4.getNext()));
+        check(decoded != null && decoded.equals(d4.getNext()), "boot guard codec mismatch");
+
+        // Version upgrade clears safe mode
+        BootGuardPolicy.Decision upgraded = BootGuardPolicy.onMainProcessStart(d4.getNext(), CURRENT + 1, t0 + 20_000L);
+        check(!upgraded.getEnterSafeMode() && !upgraded.getNext().getSafeMode() && upgraded.getNext().getFails() == 1,
+                "version upgrade must reset safe mode");
+
+        // Exit safe mode resets counters
+        BootGuardPolicy.State exited = BootGuardPolicy.onExitSafeMode(CURRENT, t0 + 30_000L);
+        check(!exited.getSafeMode() && exited.getFails() == 0, "exit safe mode failed");
+
+        // Healthy start resets fail counter; elapsed > 60s decays fail counter
+        BootGuardPolicy.State healthy = BootGuardPolicy.onHealthy(d3.getNext(), CURRENT, t0 + 15_000L);
+        check(healthy.getFails() == 0 && !healthy.getSafeMode(), "healthy must reset fails");
+        BootGuardPolicy.Decision decayed = BootGuardPolicy.onMainProcessStart(d3.getNext(), CURRENT, t0 + 100_000L);
+        check(!decayed.getEnterSafeMode() && decayed.getNext().getFails() == 1, "expired fails must decay");
+
+        // HomeStatusPolicy safe mode decision
+        Receipt safeReceipt = new Receipt(ReceiptKind.SUCCESS, "安全模式", CURRENT, ModuleRuntime.INTEGRATED, false, true);
+        Decision hd = decide(PatchKind.LOCAL_INTEGRATED, true, safeReceipt);
+        expect(hd, Action.COPY_CRASH_LOG, "防闪退安全模式", "复制崩溃日志", "退出安全模式重试");
+        check(hd.getSafeMode() && hd.getConclusive(), "home safeMode flag missing: " + hd);
     }
 
     private static void checkOfficialA11yBlock() {

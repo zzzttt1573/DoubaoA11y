@@ -11,12 +11,13 @@ internal object HomeStatusPolicy {
 
     enum class ReceiptKind { SUCCESS, NO_REPLY, SEND_FAILED }
 
-    data class Receipt(
+    data class Receipt @JvmOverloads constructor(
         val kind: ReceiptKind,
         val message: String,
         val version: Int?,
         val runtime: ModuleRuntime?,
-        val active: Boolean?
+        val active: Boolean?,
+        val safeMode: Boolean = false
     )
 
     enum class Action(val label: String) {
@@ -26,6 +27,7 @@ internal object HomeStatusPolicy {
         FORCE_STOP("去强行停止豆包输入法"),
         ACCESSIBILITY("打开无障碍设置"),
         COPY_QQ("复制QQ群号"),
+        COPY_CRASH_LOG("复制崩溃日志"),
         RETRY("重新检测")
     }
 
@@ -35,7 +37,8 @@ internal object HomeStatusPolicy {
         val warning: String? = null,
         val conclusive: Boolean = false,
         val staleRuntimeSource: String? = null,
-        val officialA11yBlocked: Boolean = false
+        val officialA11yBlocked: Boolean = false,
+        val safeMode: Boolean = false
     )
 
     fun decide(apk: DoubaoStatus, receipt: Receipt, moduleOn: Boolean): Decision {
@@ -108,6 +111,15 @@ internal object HomeStatusPolicy {
         }
 
         if (running == null) return status("豆包输入法已响应，但没查到模块版本，请点下方重新检测。", Action.RETRY)
+        if (receipt.safeMode) {
+            return Decision(
+                text = "${HEADER}检测到豆包输入法连续闪退，已自动进入防闪退安全模式（当前仅保留日志采集，暂停无障碍接管）。\n\n" +
+                    "请点击下方“复制崩溃日志”发送给作者排查；排查后可点击“退出安全模式重试”，再强行停止豆包输入法即可恢复。",
+                action = Action.COPY_CRASH_LOG,
+                conclusive = true,
+                safeMode = true
+            )
+        }
         val action = Action.ACCESSIBILITY.takeIf { moduleOn && receipt.active == false }
         return status(receipt.message.ifBlank { "模块已生效，版本正常。" }, action, true)
     }
