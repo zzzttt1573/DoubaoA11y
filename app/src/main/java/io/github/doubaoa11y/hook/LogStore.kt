@@ -35,7 +35,7 @@ object LogStore {
     private const val MAX_BYTES = 512 * 1024L       // 两个文件加起来约 1MB
     private const val MAX_CRASH_BYTES = 128 * 1024L
     private const val COPY_CHARS = 6000             // 优先完整保留崩溃/退出信息，其余放最近运行日志
-    private const val COPY_CRASH_BUDGET = 3200
+    private const val COPY_CRASH_BUDGET = 1400
     private const val AUTO_OFF_MS = 60 * 60 * 1000L
     const val PREF_SINCE = "runLogSince"
 
@@ -444,7 +444,7 @@ object LogStore {
         } else {
             crash
         }
-        val runRoom = (totalRoom - crashPart.length).coerceAtLeast(600)
+        val runRoom = (totalRoom - crashPart.length).coerceAtLeast(2200)
         var runPart = if (run.length > runRoom) run.substring(run.length - runRoom) else run
         if (runPart.length < run.length) runPart = runPart.substringAfter('\n', runPart)
         val text = head + crashPart + runPart

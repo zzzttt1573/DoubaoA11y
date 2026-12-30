@@ -49,6 +49,10 @@ object Candidates {
         }
     }
     private var lastSnapshot: RawSnapshot? = null
+    @Volatile private var lastSnapshotAt = 0L
+    @Volatile private var pyBeforeLastSnapshot = ""
+    fun wordAtHostPosition(pos: Int): String? =
+        hostPositions.indices.firstOrNull { hostPositions[it] == pos }?.let { current.getOrNull(it) }
     @Volatile
     private var hasMore: Boolean? = null
 
@@ -108,7 +112,15 @@ object Candidates {
     }
 
     fun commitTouched(word: String?, editor: Long, snapshot: Long): CommitResult {
-        if (editorSessionSeq != editor || snapshotSeq != snapshot || !hasVisibleCandidates()) return failed()
+        Voice.onManualInput()
+        if (!CandidateCommitPolicy.acceptTouched(
+                editorSame = editorSessionSeq == editor,
+                snapshotSame = snapshotSeq == snapshot,
+                wordPresent = word != null && word in current,
+            ) || !hasVisibleCandidates()) {
+            L.a("候选摸选失败 editorSame=${editorSessionSeq == editor} snapshotSame=${snapshotSeq == snapshot} wordPresent=${word != null && word in current} visible=${hasVisibleCandidates()} pyLen=${pinyin.length} cand=${current.size}")
+            return failed()
+        }
         if (request?.phase == Phase.DISPATCHED) return CommitResult.PENDING
         val position = current.indices.singleOrNull { current[it] == word } ?: return failed()
         exitSingleMode()
@@ -124,7 +136,14 @@ object Candidates {
             Speaker.speak(if (loadingFrom != null) "正在查找单字" else "没有单字候选")
             return CommitResult.FAILED
         }
-        if (selectionLost || !hasVisibleCandidates() || appliedSnapshot != incomingSnapshots.get()) return failed()
+        if (CandidateCommitPolicy.recoverSelectionLost(selectionLost, hasVisibleCandidates())) {
+            L.a("候选上屏：selectionLost 自愈 sel=$sel cand=${current.size}")
+            selectionLost = false
+        }
+        if (selectionLost || !hasVisibleCandidates() || appliedSnapshot != incomingSnapshots.get()) {
+            L.a("候选上屏失败 selectionLost=$selectionLost visible=${hasVisibleCandidates()} applied=$appliedSnapshot incoming=${incomingSnapshots.get()} pyLen=${pinyin.length} cand=${current.size} sel=$sel")
+            return failed()
+        }
         val explicit = singleMode || touched || sel > 0 || isAssociative
         if (!gesture && !touched && !needsExplicitCommit) return CommitResult.NATIVE_SPACE
         val i = sel.coerceAtLeast(0)
@@ -161,7 +180,7 @@ object Candidates {
                 request = null
                 failed()
             } else main.postDelayed({
-                if (request === req && editorSessionSeq == req.editorSessionSeq && ic === connection && req.phase == Phase.DISPATCHED) {
+                if (request === req && editorSessionSeq == req.editorSessionSeq && req.phase == Phase.DISPATCHED) {
                     request = null
                     Speaker.speak("尚未确认上屏，请核对后重试")
                 }
@@ -179,7 +198,14 @@ object Candidates {
             singleMode -> VirtualKeys.clickBoundCandidate(word, hostPositions[i], ::valid, ::dispatch, exactPosition = true) {
                 if (request === req) { request = null; failed() }
             }
-            current.count { it == word } != 1 || rawPositions[word] == -1 -> { request = null; return failed() }
+            CandidateCommitPolicy.route(current.count { it == word }, rawPositions[word] ?: -1,
+                hostPositions.getOrElse(i) { -1 }) == CandidateCommitPolicy.Route.EXACT_POSITION ->
+                VirtualKeys.clickBoundCandidate(word, hostPositions[i], ::valid, ::dispatch, exactPosition = true) {
+                    if (request === req && req.phase == Phase.UNDISPATCHED) {
+                        request = null
+                        if (editorSessionSeq == req.editorSessionSeq && ic === connection && VirtualKeys.enabled) failed()
+                    }
+                }
             else -> VirtualKeys.clickBoundCandidate(word, hostPositions.getOrElse(i) { rawPositions[word] ?: i }, ::valid, ::dispatch) {
                 if (request === req && req.phase == Phase.UNDISPATCHED) {
                     request = null
@@ -545,8 +571,23 @@ object Candidates {
             val base = if (compositionStart >= 0) compositionStart else minOf(selectionStart, selectionEnd)
             expectedCursor = if (base >= 0 && cursor == 1) base + value.length else -1
             lastCommitAt = android.os.SystemClock.uptimeMillis()
-            origin.committed(forceResidual = value.isNotEmpty() && !Voice.isRecording())
-            clearView("上屏")
+            val keepResidual = CandidateCommitPolicy.keepResidual(
+                pinyin = pinyin, prevPinyin = pyBeforeLastSnapshot,
+                snapshotAgeMs = lastCommitAt - lastSnapshotAt,
+                dispatched = request?.phase == Phase.DISPATCHED,
+            ) && current.any { it.isNotBlank() }
+            if (keepResidual) {
+                // 部分上屏残余组字：快照已装好，commitText 后到不能抹掉
+                L.a("候选部分上屏保留残余 pyLen=${pinyin.length} cand=${current.size}")
+                request = null
+                navigated = false
+                selectionLost = false
+                sel = 0
+                FullscreenMode.onCandidateStateChanged("残余候选")
+            } else {
+                origin.committed(forceResidual = value.isNotEmpty() && !Voice.isRecording())
+                clearView("上屏")
+            }
         } }
         InputHooks.onComposing { ic, text -> forEditor(ic) {
             if (text.isBlank()) { if (!origin.awaitingAssociation() && !isAssociative) clearSession("拼音删空") }
@@ -624,6 +665,11 @@ object Candidates {
             main.post {
                 if (editor == editorSessionSeq && input == inputSeq && serial == incomingSnapshots.get())
                     applySnapshot(copy, serial)
+                else if (serial > appliedSnapshot) {
+                    // 被顶掉的快照不能让 applied 永久落后 incoming，否则上屏门粘死
+                    appliedSnapshot = serial
+                    L.a("候选快照被顶掉 applied 追平 serial=$serial incoming=${incomingSnapshots.get()}")
+                }
             }
             return
         }
@@ -632,11 +678,6 @@ object Candidates {
 
     private fun applySnapshot(args: Array<Any?>, serial: Long) {
         appliedSnapshot = serial
-        snapshotSeq++
-        if (request?.phase == Phase.UNDISPATCHED) {
-            request = null
-            failed()
-        }
         @Suppress("UNCHECKED_CAST")
         val raw = (args.firstOrNull { it is Array<*> && it.isArrayOf<String>() } as? Array<String>).orEmpty()
         val py = args.firstOrNull { it is String } as? String ?: ""
@@ -694,6 +735,11 @@ object Candidates {
         }
         val moreFlag = RawSnapshot.parseHasMore(args)
         val snapshot = RawSnapshot(py, list, eng, moreFlag, rawIndices, raw.size)
+        if (snapshot != lastSnapshot) {
+            snapshotSeq++
+            pyBeforeLastSnapshot = oldPy
+            lastSnapshotAt = android.os.SystemClock.uptimeMillis()
+        }
         if (singleMode && (py != oldPy || isEnglishBoard() || !hasCandidates())) exitSingleMode()
         val waiting = loadingFrom
         if (snapshot != lastSnapshot) {
@@ -752,7 +798,8 @@ object Candidates {
                     sel = list.indices.firstOrNull { list[it] == oldWord && eng[it] == prevEng.getOrNull(sel) } ?: -1
                     if (sel >= 0) VirtualKeys.scrollCandidateBarTo(hostPositions[sel], list[sel])
                     else seekSingle(1, allowLoad = false)
-                } else if (relocated != null && !selectionLost) {
+                } else if (relocated != null) {
+                    selectionLost = false
                     sel = relocated
                     VirtualKeys.scrollCandidateBarTo(hostPositions[sel], list[sel])
                 } else if (oldPy != py) {

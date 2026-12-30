@@ -8,7 +8,10 @@ class RecorderTrackPolicyTest {
         // ASR instance B recording; leaked pre-record A starts late.
         assertEquals(
             RecorderTrackPolicy.Start.IGNORE_REENTRY,
-            RecorderTrackPolicy.decideStart(recording = true, sameInstance = false, activeStillRecording = true),
+            RecorderTrackPolicy.decideStart(
+                recording = true, sameInstance = false, activeStillRecording = true,
+                asrEntered = true, preRecordPending = true,
+            ),
         )
     }
 

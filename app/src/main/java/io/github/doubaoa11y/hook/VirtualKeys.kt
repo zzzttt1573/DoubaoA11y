@@ -642,27 +642,37 @@ object VirtualKeys {
                 cancelHold()
                 // 手指往上滑出键盘：系统在键盘上边缘（里面几个像素）发“离开”，不是抬手。
                 // 上边缘这一条里只有正好压在目标上才算抬手（候选词占满候选栏高度，照样能点），“附近”不算
-                if (c != null && nearTop(root, ry) && !(t != null && c.same(t))) {
+                val candNear = c?.view != null && candidateItem(root, c.view) != null && near(c, rx, ry)
+                if (c != null && nearTop(root, ry) && !(t != null && c.same(t)) && !candNear) {
                     L.i("手指滑出键盘上方，不输入「${c.name}」 y=${ry.toInt()}")
                     return true
                 }
-                if (c != null && ((t != null && c.same(t)) || (t == null && near(c, rx, ry)))) {
+                if (c != null && ((t != null && c.same(t)) || (t == null && near(c, rx, ry)) || candNear)) {
                     if (c.key != null && c.kb != null) {
                         L.i("抬手输入「${c.name}」")
                         tap(c.kb, c.key)
                     } else if (c.view != null) {
                         L.i("抬手点击「${c.name}」 ${c.view.javaClass.simpleName}")
                         val item = candidateItem(root, c.view)
-                        val word = if (item != null && Candidates.hasVisibleCandidates()) {
+                        var word = if (item != null && Candidates.hasVisibleCandidates()) {
                             Candidates.current.singleOrNull { it.isNotBlank() && containsExactText(item, it) }
                                 ?: Candidates.current.singleOrNull { it.isNotBlank() && matchesCandidateText(item, it) }
                         } else null
+                        if (word == null && item != null && Candidates.hasVisibleCandidates()) {
+                            // 重复词/截断多命中：按 item 在候选栏的宿主位置消歧
+                            val bar = findCandidateScroll(root)
+                            val pos = try {
+                                de.robv.android.xposed.XposedHelpers.callMethod(bar, "getChildAdapterPosition", item) as? Int
+                            } catch (_: Throwable) { null }
+                            if (pos != null && pos >= 0) word = Candidates.wordAtHostPosition(pos)
+                        }
+                        L.a("候选抬手 item=${item?.javaClass?.simpleName} wordFound=${word != null} cand=${Candidates.current.size} pyLen=${Candidates.pinyin.length}")
                         if (item != null && word != null) {
                             Candidates.commitTouched(word, c.editor, c.snapshot)
                         } else if (isJavaSpaceView(c.view) && Candidates.needsExplicitCommit) {
                             Candidates.commit(gesture = false)
                         } else {
-                            tapView(root, c.view)
+                            tapView(root, item ?: c.view)
                             Panels.focusIfOpened(root)
                         }
                     }
@@ -1256,6 +1266,7 @@ object VirtualKeys {
         val r = Runnable {
             holdRunnable = null
             try {
+                if (isSpace && (Candidates.composing || Candidates.singleMode)) return@Runnable
                 holding = k
                 holdView = v
                 holdIsVoice = isSpace
@@ -1957,7 +1968,13 @@ object VirtualKeys {
             it.isShown && it.isEnabled && (!exactPosition ||
                 de.robv.android.xposed.XposedHelpers.callMethod(rv, "getChildAdapterPosition", it) == index)
         }
-        visible.singleOrNull { candidateMatchKind(it, word) == CandidateTextMatch.Kind.EXACT }?.let { return it }
+        val exact = visible.filter { candidateMatchKind(it, word) == CandidateTextMatch.Kind.EXACT }
+        if (exact.size == 1) return exact[0]
+        if (exact.size > 1 && index >= 0) {
+            exact.singleOrNull {
+                de.robv.android.xposed.XposedHelpers.callMethod(rv, "getChildAdapterPosition", it) == index
+            }?.let { return it }
+        }
         val truncated = visible.filter { candidateMatchKind(it, word) == CandidateTextMatch.Kind.TRUNCATED }
         if (truncated.size == 1) return truncated[0]
         if (truncated.size > 1 && index >= 0) {

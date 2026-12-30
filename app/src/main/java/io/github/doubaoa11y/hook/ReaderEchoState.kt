@@ -583,12 +583,22 @@ object RecorderTrackPolicy {
     enum class Start { ADOPT, IGNORE_REENTRY }
     enum class Stop { CLEAR, IGNORE }
 
-    fun decideStart(recording: Boolean, sameInstance: Boolean, activeStillRecording: Boolean): Start = when {
+    /**
+     * ours.15：正常时序是预录音 A（100ms）先 start、ASR B（175ms）后 start，
+     * 后到者必须接管，否则 B 的 stop 被忽略、死活押在 A 会不会自己停上（ours.14 先到赢之病）。
+     * 只有「ASR 已进入、且这次 start 带着未消费的预录音标记」才是迟到的预录音实例，忽略它
+     * （ours.13 后到赢之病）。无标记的后到实例（工具栏语音等）一律接管。
+     */
+    fun decideStart(
+        recording: Boolean,
+        sameInstance: Boolean,
+        activeStillRecording: Boolean,
+        asrEntered: Boolean = false,
+        preRecordPending: Boolean = false,
+    ): Start = when {
         !recording -> Start.ADOPT
         sameInstance -> Start.IGNORE_REENTRY
-        // 正在录的实例还活着：迟到实例不许覆盖指针、不许重 arm buffering
-        activeStillRecording -> Start.IGNORE_REENTRY
-        // 指针指向的实例已死：新实例接管
+        asrEntered && preRecordPending && activeStillRecording -> Start.IGNORE_REENTRY
         else -> Start.ADOPT
     }
 
@@ -603,4 +613,29 @@ object RecorderTrackPolicy {
 
     fun shouldHealOnManualInput(recording: Boolean, activeStillRecording: Boolean): Boolean =
         recording && !activeStillRecording
+
+    /** 手动打字一律结束说完再上屏缓冲：组字绝不能被语音缓冲吞，哪怕 recording 标志还亮着。 */
+    fun shouldEndBufferingOnManualInput(buffering: Boolean, recording: Boolean): Boolean = buffering
+}
+
+/** ours.15 候选上屏潜伏门策略：长组字才触发的五道门统一裁决。 */
+object CandidateCommitPolicy {
+    enum class Route { BOUND, EXACT_POSITION }
+
+    /** 部分上屏：残余拼音快照先到、commitText 后到时保留残余候选，不被 clearView 抹掉。 */
+    fun keepResidual(pinyin: String, prevPinyin: String, snapshotAgeMs: Long, dispatched: Boolean): Boolean =
+        pinyin.isNotBlank() && prevPinyin.length > pinyin.length &&
+            prevPinyin.endsWith(pinyin) && snapshotAgeMs in 0L..600L
+
+    /** selectionLost 不再硬失败：有候选就清标志、按当前 sel 上屏。 */
+    fun recoverSelectionLost(selectionLost: Boolean, hasCandidates: Boolean): Boolean =
+        selectionLost && hasCandidates
+
+    /** 重复词/rawPosition=-1 不再硬失败：有确切宿主位置就按位置精确点击消歧。 */
+    fun route(wordCount: Int, rawPosition: Int, hostPosition: Int): Route =
+        if ((wordCount != 1 || rawPosition == -1) && hostPosition >= 0) Route.EXACT_POSITION else Route.BOUND
+
+    /** 摸选期间快照更新：词还在当前表里就接受，不因序号变化判死。 */
+    fun acceptTouched(editorSame: Boolean, snapshotSame: Boolean, wordPresent: Boolean): Boolean =
+        editorSame && wordPresent
 }

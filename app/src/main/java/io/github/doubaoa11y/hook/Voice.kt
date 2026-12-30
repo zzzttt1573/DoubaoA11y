@@ -23,6 +23,8 @@ object Voice {
     private var recording = false
     @Volatile
     private var activeRecorder: java.lang.ref.WeakReference<AudioRecord>? = null
+    @Volatile private var asrEntered = false
+    @Volatile private var preRecordPendingUntil = 0L
     private val soundGate = VoiceStartSoundGate()
     @Volatile
     private var stopAt = 0L
@@ -43,11 +45,16 @@ object Voice {
         Hooker.method(AudioRecord::class.java, "stop", arrayOf(), SafeHook("AudioRecord.stop", after = { p ->
             if (p.throwable == null) onStop(p.thisObject as? AudioRecord)
         }))
+        // 只 stop 不 release 时 recording 会 stale：release 同样算结束
+        Hooker.method(AudioRecord::class.java, "release", arrayOf(), SafeHook("AudioRecord.release", after = { p ->
+            if (p.throwable == null) onStop(p.thisObject as? AudioRecord)
+        }))
         InputHooks.onFinishComposing { onFinish() }
     }
 
     /** 豆包自绘空格 100ms 预录音阶段（KEY_START_RECORD=32）：先挂起语音提示音，等真正进 ASR 再播 */
     fun notePreRecord() {
+        preRecordPendingUntil = SystemClock.uptimeMillis() + 450L
         synchronized(soundGate) {
             soundGate.notePreRecord(SystemClock.uptimeMillis())
         }
@@ -55,6 +62,8 @@ object Voice {
 
     /** 豆包空格长按真正进入语音识别（StartAsrOnSpaceLPress 未被拦截）：补播此前挂起的语音开始提示音 */
     fun onSpaceAsrEntered() {
+        asrEntered = true
+        L.a("语音：进入ASR recording=$recording buffering=$buffering")
         val playNow = synchronized(soundGate) {
             soundGate.onSpaceAsrEntered(recording)
         }
@@ -168,6 +177,8 @@ object Voice {
 
     /** 松手撤回输入：留着的中间结果丢掉，不写进编辑框 */
     fun discard() {
+        asrEntered = false
+        preRecordPendingUntil = 0L
         synchronized(soundGate) { soundGate.onStopOrDiscard() }
         if (held != null) L.i("撤回输入，丢掉「$held」")
         held = null
@@ -201,8 +212,12 @@ object Voice {
             activeRecorder = null
             synchronized(soundGate) { soundGate.onStopOrDiscard() }
         }
+        // ours.15：手动打字一律结束缓冲，组字不能被吞；recording 真亮着只保留回声事务
+        if (RecorderTrackPolicy.shouldEndBufferingOnManualInput(buffering, recording)) {
+            L.a("语音：手动输入结束缓冲 recording=$recording heldLen=${held?.length ?: -1}")
+            flush("手动输入"); end("手动输入")
+        }
         if (recording) return
-        if (buffering) { flush("手动输入"); end("手动输入") }
         expectedFinalCommit = null
         confirmedWritten = ""
         sentDirectly = false
@@ -267,15 +282,19 @@ object Voice {
     } catch (_: Throwable) { false }
 
     private fun onStart(rec: AudioRecord) {
+        val prePending = SystemClock.uptimeMillis() < preRecordPendingUntil
         val decision = RecorderTrackPolicy.decideStart(
             recording = recording,
             sameInstance = activeRecorder?.get() === rec,
             activeStillRecording = activeStillRecording(),
+            asrEntered = asrEntered,
+            preRecordPending = prePending,
         )
+        L.a("语音：录音start 决策=$decision recording=$recording asr=$asrEntered prePending=$prePending")
         if (decision == RecorderTrackPolicy.Start.IGNORE_REENTRY) {
-            L.i("语音：忽略迟到录音实例的 start，不覆盖正在录的实例")
             return
         }
+        if (prePending && !asrEntered) preRecordPendingUntil = 0L
         activeRecorder = java.lang.ref.WeakReference(rec)
         val playSound = synchronized(soundGate) {
             soundGate.onRecordStart(SystemClock.uptimeMillis())
@@ -331,10 +350,13 @@ object Voice {
             return
         }
         activeRecorder = null
+        asrEntered = false
+        preRecordPendingUntil = 0L
         synchronized(soundGate) { soundGate.onStopOrDiscard() }
         val generation = echoToken
         if (!recording) return
         recording = false
+        L.a("语音：录音stop buffering=$buffering heldLen=${held?.length ?: -1}")
         KeyboardOps.onVoiceStopped()
         stopAt = SystemClock.uptimeMillis()
         sessionUntil = stopAt + 5000

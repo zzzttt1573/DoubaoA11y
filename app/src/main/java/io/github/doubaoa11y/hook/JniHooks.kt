@@ -116,9 +116,9 @@ object JniHooks {
                 }
                 Voice.notePreRecord()
             })
-            if (!Hooker.method(c, "DoFunctionKey", arrayOf(intType, String::class.java), preRecordGuard)) {
-                Hooker.method(c, "DoFunctionKey", arrayOf(intType), preRecordGuard)
-            }
+            // 两个重载都钩：原生走哪条不确定，只钩一条另一条全 bypass
+            Hooker.method(c, "DoFunctionKey", arrayOf(intType, String::class.java), preRecordGuard)
+            Hooker.method(c, "DoFunctionKey", arrayOf(intType), preRecordGuard)
         }
         val spaceAsrGuard = SafeHook("space.cancelAsr",
             before = { p ->
