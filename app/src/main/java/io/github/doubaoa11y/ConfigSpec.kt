@@ -9,8 +9,8 @@ package io.github.doubaoa11y
  */
 object ConfigSpec {
     /** 模块自己的版本（build.gradle.kts 从这里读） */
-    const val MODULE_VERSION_CODE = 67
-    const val MODULE_VERSION_NAME = "3.4.1 beta 4"
+    const val MODULE_VERSION_CODE = 68
+    const val MODULE_VERSION_NAME = "3.4.1"
 
     const val TARGET_PACKAGE = "com.bytedance.android.doubaoime"
     const val QQ_GROUP_NAME = "乐天的居家小屋"
@@ -477,6 +477,8 @@ object ConfigSpec {
     // 切换豆包常用语（带序号朗读，紧接着双击可直接上屏）
     const val ACT_PREV_PHRASE = 59
     const val ACT_NEXT_PHRASE = 60
+    // 重做（恢复上一次撤销）
+    const val ACT_REDO = 61
 
     /**
      * 动作表：id 到名字。设置页和豆包进程都用这一份。
@@ -508,6 +510,7 @@ object ConfigSpec {
         ACT_DELETE_NEXT_SENTENCE to "删除下一句",
         ACT_CLEAR_TEXT to "清空文本",
         ACT_UNDO to "撤销",
+        ACT_REDO to "重做",
         ACT_COPY to "复制",
         ACT_CUT to "剪切",
         ACT_PASTE to "粘贴",

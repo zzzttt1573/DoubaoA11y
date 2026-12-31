@@ -1,5 +1,8 @@
 import io.github.doubaoa11y.BootGuardPolicy;
 import io.github.doubaoa11y.ConfigSpec;
+import io.github.doubaoa11y.UndoHistoryPolicy;
+import io.github.doubaoa11y.UndoHistoryPolicy.Entry;
+import io.github.doubaoa11y.UndoHistoryPolicy.Kind;
 import io.github.doubaoa11y.ModuleRuntime;
 import io.github.doubaoa11y.patch.ApkPatcher.DoubaoStatus;
 import io.github.doubaoa11y.patch.ApkPatcher.PatchKind;
@@ -98,8 +101,84 @@ class HomeStatusCheck {
                 "external package offered local update");
         checkOfficialA11yBlock();
         checkBootGuardAndSafeMode();
+        checkUndoHistoryPolicy();
         checkProbeOrder();
         System.out.println("PASS HomeStatusCheck");
+    }
+
+    private static void checkUndoHistoryPolicy() {
+        UndoHistoryPolicy.Stack stack = new UndoHistoryPolicy.Stack();
+        long t = 10_000L;
+
+        // 1. ASCII word merging within 800ms, split on space/Chinese
+        check(UndoHistoryPolicy.classifyInsert("h", "") == Kind.MERGEABLE_INSERT, "ascii letter should merge");
+        check(UndoHistoryPolicy.classifyInsert(" ", "") == Kind.ATOMIC, "space must not merge");
+        check(UndoHistoryPolicy.classifyInsert("你", "") == Kind.ATOMIC, "chinese char must not merge");
+        check(UndoHistoryPolicy.classifyInsert("你好", "") == Kind.ATOMIC, "multi char must not merge");
+
+        stack.record(new Entry(0, "", "h", Kind.MERGEABLE_INSERT, t));
+        stack.record(new Entry(1, "", "i", Kind.MERGEABLE_INSERT, t + 200L));
+        check(stack.undoSize() == 1, "adjacent ascii inserts within 800ms must merge");
+        check("hi".equals(stack.peekUndo().getInserted()), "merged insert text mismatch");
+
+        stack.record(new Entry(2, "", " ", Kind.ATOMIC, t + 300L));
+        stack.record(new Entry(3, "", "世界", Kind.ATOMIC, t + 400L));
+        check(stack.undoSize() == 3, "space and chinese word should be separate steps");
+
+        // 2. Backspace merging within 800ms & boundary split > 800ms
+        stack.record(new Entry(4, "界", "", Kind.MERGEABLE_DELETE_LEFT, t + 500L));
+        stack.record(new Entry(3, "世", "", Kind.MERGEABLE_DELETE_LEFT, t + 900L));
+        check(stack.undoSize() == 4, "adjacent left deletes within 800ms must merge");
+        Entry mergedDel = stack.peekUndo();
+        check(mergedDel.getStart() == 3 && "世界".equals(mergedDel.getRemoved()), "merged left delete wrong: " + mergedDel);
+
+        // Expired gap (> 800ms) does not merge
+        stack.record(new Entry(2, " ", "", Kind.MERGEABLE_DELETE_LEFT, t + 2_000L));
+        check(stack.undoSize() == 5, "delete after >800ms must not merge");
+
+        // 3. Forward delete merging at same start
+        stack.record(new Entry(0, "h", "", Kind.MERGEABLE_DELETE_RIGHT, t + 2_100L));
+        stack.record(new Entry(0, "i", "", Kind.MERGEABLE_DELETE_RIGHT, t + 2_500L));
+        check(stack.undoSize() == 6, "adjacent forward deletes must merge");
+        check("hi".equals(stack.peekUndo().getRemoved()), "merged forward delete mismatch");
+
+        // 4. Undo -> Redo round-trip and new edit clears redo
+        Entry u1 = stack.commitUndo();
+        check(u1 != null && stack.redoSize() == 1, "undo should move entry to redo");
+        Entry r1 = stack.commitRedo();
+        check(r1 != null && r1.equals(u1) && stack.redoSize() == 0, "redo should restore entry");
+        stack.commitUndo();
+        check(stack.canRedo(), "redo should be available");
+        stack.record(new Entry(0, "旧内容", "新内容替换", Kind.ATOMIC, t + 3_000L));
+        check(!stack.canRedo(), "new edit must clear redo stack");
+
+        // 5. Unequal-length replace matching for both undo and redo using start offset
+        Entry rep = stack.peekUndo();
+        check(UndoHistoryPolicy.matchesForUndo("新内容替换尾巴", 0, rep), "undo match failed on unequal replace");
+        check(!UndoHistoryPolicy.matchesForUndo("被改过尾巴", 0, rep), "undo mismatch must be rejected");
+        check(UndoHistoryPolicy.matchesForRedo("旧内容尾巴", 0, rep), "redo match failed on unequal replace");
+        check(!UndoHistoryPolicy.matchesForRedo("新内容替换尾巴", 0, rep), "redo mismatch must be rejected");
+
+        // 6. Full-text speech format (no truncation, text before action, password-safe)
+        String longText = "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十超长全文不截断";
+        Entry insLong = new Entry(0, "", longText, Kind.ATOMIC, t + 4_000L);
+        check((longText + "已撤销").equals(UndoHistoryPolicy.formatUndoSpeech(insLong, true)), "undo insert speech mismatch");
+        check((longText + "已恢复").equals(UndoHistoryPolicy.formatRedoSpeech(insLong, true)), "redo insert speech mismatch");
+        check("已撤销".equals(UndoHistoryPolicy.formatUndoSpeech(insLong, false)), "password undo must hide text");
+        check("已恢复".equals(UndoHistoryPolicy.formatRedoSpeech(insLong, false)), "password redo must hide text");
+
+        Entry delLong = new Entry(0, longText, "", Kind.ATOMIC, t + 5_000L);
+        check((longText + "已恢复").equals(UndoHistoryPolicy.formatUndoSpeech(delLong, true)), "undo delete speech mismatch");
+        check((longText + "已删除").equals(UndoHistoryPolicy.formatRedoSpeech(delLong, true)), "redo delete speech mismatch");
+
+        // 7. 30-step cap & clear()
+        UndoHistoryPolicy.Stack capped = new UndoHistoryPolicy.Stack();
+        for (int i = 0; i < 40; i++) {
+            capped.record(new Entry(i, "", "字", Kind.ATOMIC, t + i * 1000L));
+        }
+        check(capped.undoSize() == 30 && capped.peekUndo().getStart() == 39, "undo stack cap must stay at 30");
+        capped.clear();
+        check(!capped.canUndo() && !capped.canRedo(), "clear must empty both stacks");
     }
 
     private static void checkBootGuardAndSafeMode() {

@@ -72,6 +72,7 @@ object ServiceHooks {
                 if (pulled) ToolbarInject.refreshToolbar()
                 EditOptions.reset()
                 EditOptions.onSelection(ei?.initialSelStart ?: -1, ei?.initialSelEnd ?: -1)
+                UndoHistory.onSelection(ei?.initialSelStart ?: -1, ei?.initialSelEnd ?: -1)
                 EditActions.onWindowHidden()
                 ClipboardNav.onKeyboardShown()
                 PhraseNav.onKeyboardShown()
@@ -81,6 +82,8 @@ object ServiceHooks {
                     editorConnection = ic
                     KeyboardOps.cancelOrganizeWatch()
                     Voice.onInputEnd()
+                    UndoHistory.clear("换输入框")
+                    UndoHistory.onSelection(ei?.initialSelStart ?: -1, ei?.initialSelEnd ?: -1)
                     Candidates.editorChanged(ei?.initialSelStart ?: -1, ei?.initialSelEnd ?: -1)
                     editorIdentity = identity
                 }
@@ -98,6 +101,7 @@ object ServiceHooks {
             val candStart = a[4] as? Int ?: -1
             val candEnd = a[5] as? Int ?: -1
             EditOptions.onSelection(newSelStart, newSelEnd)
+            UndoHistory.onSelection(newSelStart, newSelEnd)
             Candidates.onExternalSelection(newSelStart, newSelEnd, candStart, candEnd)
             EditActions.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd)
             if (KeyboardOps.isWatchingOrganize) KeyboardOps.onEditorTextMayHaveChanged()
@@ -212,6 +216,7 @@ object ServiceHooks {
         guarded("FullscreenMode.onWindowHidden") { FullscreenMode.onWindowHidden() }
         guarded("EditOptions.reset") { EditOptions.reset() }
         guarded("EditActions.onWindowHidden") { EditActions.onWindowHidden() }
+        guarded("UndoHistory.clear") { UndoHistory.clear("收起键盘:$why") }
         guarded("ClipboardNav.onKeyboardHidden") { ClipboardNav.onKeyboardHidden() }
         guarded("PhraseNav.onKeyboardHidden") { PhraseNav.onKeyboardHidden() }
         if (android.os.SystemClock.uptimeMillis() >= skipStopSpeechOnNextHideUntil) {

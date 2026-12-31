@@ -114,6 +114,7 @@ object InputHooks {
     private const val ROOT = "doubao.echo.root"
     private const val READER_SESSION = "doubao.echo.readerSession"
     private const val SNAPSHOT = "doubao.echo.snapshot"
+    private const val UNDO_PENDING = "doubao.undo.pending"
     private const val INTERCEPTED = "doubao.echo.intercepted"
 
     private val hookedMethods = Collections.synchronizedSet(HashSet<java.lang.reflect.Method>())
@@ -146,6 +147,11 @@ object InputHooks {
                 }
             } catch (t: Throwable) { L.hookError("Voice.intercept", t) }
             if (!intercepted && ic != null) {
+                try {
+                    UndoHistory.captureBefore(name, ic, p.args)?.let { p.setObjectExtra(UNDO_PENDING, it) }
+                } catch (t: Throwable) {
+                    L.hookError("UndoHistory.captureBefore", t)
+                }
                 val snap = when {
                     name == "commitText" && (p.args.firstOrNull() as? CharSequence).isNullOrEmpty() ->
                         TypingEcho.snapshotForEmptyCommit(ic)
@@ -168,6 +174,11 @@ object InputHooks {
             if (p.getObjectExtra(ROOT) != true || p.getObjectExtra(INTERCEPTED) == true ||
                 p.throwable != null || p.result != true || !A11yState.recording) return@SafeHook
             val ic = p.thisObject as? InputConnection ?: return@SafeHook
+            try {
+                UndoHistory.commitAfter(name, ic, p.args, p.getObjectExtra(UNDO_PENDING) as? UndoHistory.PendingMutation)
+            } catch (t: Throwable) {
+                L.hookError("UndoHistory.commitAfter", t)
+            }
             val text = p.args.firstOrNull() as? CharSequence
             when (name) {
                 "setComposingText", "commitText" -> {

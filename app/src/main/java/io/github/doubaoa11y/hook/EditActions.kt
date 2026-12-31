@@ -1278,8 +1278,13 @@ object EditActions {
         val text = s.text.substring((lo - s.offset).coerceIn(0, s.text.length), (hi - s.offset).coerceIn(0, s.text.length))
         clearSelectionState("删除选中文本")
         TypingEcho.suppressDeleteFor()
-        ic.setSelection(lo, hi)
-        ic.commitText("", 1)
+        val ok = UndoHistory.suppressRecording {
+            ic.setSelection(lo, hi)
+            ic.commitText("", 1)
+        }
+        if (ok && text.isNotEmpty()) {
+            UndoHistory.recordExplicit(lo, text, "")
+        }
         speechGate.markSkipNext(SystemClock.uptimeMillis())
         val d = textChangeDelayMs()
         val count = text.codePointCount(0, text.length)
@@ -1805,26 +1810,30 @@ object EditActions {
         if (removed.isEmpty()) return
         Candidates.onCursorMove()
         TypingEcho.suppressDeleteFor()
-        val deleted = try {
-            if (!s.hasSelection) {
-                val len = hi - lo
-                if (beforeCaret) ic.deleteSurroundingText(len, 0) else ic.deleteSurroundingText(0, len)
-            } else {
+        val deleted = UndoHistory.suppressRecording {
+            try {
+                if (!s.hasSelection) {
+                    val len = hi - lo
+                    if (beforeCaret) ic.deleteSurroundingText(len, 0) else ic.deleteSurroundingText(0, len)
+                } else {
+                    false
+                }
+            } catch (t: Throwable) {
+                L.hookError("EditActions.$reason.deleteSurrounding", t)
                 false
             }
-        } catch (t: Throwable) {
-            L.hookError("EditActions.$reason.deleteSurrounding", t)
-            false
         }
         if (!deleted) {
             try {
                 val start = s.offset + lo
                 val end = s.offset + hi
-                val committed = batch(ic) {
-                    val selected = ic.setSelection(start, end) || snapshot(ic)?.let {
-                        minOf(it.start, it.end) == start && maxOf(it.start, it.end) == end
-                    } == true
-                    selected && ic.commitText("", 1)
+                val committed = UndoHistory.suppressRecording {
+                    batch(ic) {
+                        val selected = ic.setSelection(start, end) || snapshot(ic)?.let {
+                            minOf(it.start, it.end) == start && maxOf(it.start, it.end) == end
+                        } == true
+                        selected && ic.commitText("", 1)
+                    }
                 }
                 if (!committed) {
                     L.w("编辑框未确认删除（$reason）")
@@ -1835,6 +1844,7 @@ object EditActions {
                 return
             }
         }
+        UndoHistory.recordExplicit(s.offset + lo, removed, "")
         speechGate.markSkipNext(SystemClock.uptimeMillis())
         val d = textChangeDelayMs()
         val count = removed.codePointCount(0, removed.length)
@@ -1885,18 +1895,19 @@ object EditActions {
         if (t.isEmpty()) Speaker.speak("选中的是空白") else Speaker.speak("${t}，已选中")
     }
 
-    private fun sendCtrlZ(ic: InputConnection): Boolean = try {
+    private fun sendCtrlZ(ic: InputConnection, shift: Boolean = false): Boolean = try {
         val t = SystemClock.uptimeMillis()
-        val meta = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+        val base = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+        val meta = if (shift) base or KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON else base
         val downOk = ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_Z, 0, meta))
         val upOk = ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_Z, 0, meta))
         downOk || upOk
     } catch (t: Throwable) {
-        L.hookError("EditActions.undoCtrlZ", t)
+        L.hookError(if (shift) "EditActions.redoCtrlShiftZ" else "EditActions.undoCtrlZ", t)
         false
     }
 
-    /** 撤销上一次编辑：优先执行系统 undo，仅在完整核验确无变化后才补发 Ctrl+Z，避免异步慢框双重撤销 */
+    /** 撤销上一次编辑：优先使用模块本地 30 步撤销栈（含一致性校验与全文播报），不可用或栈空时自动降级系统 undo / Ctrl+Z */
     fun undo() {
         val ic = ic() ?: return
         ownFeedback = true
@@ -1904,7 +1915,19 @@ object EditActions {
         Voice.onManualInput()
         try { ic.finishComposingText() } catch (_: Throwable) {}
         Candidates.onCursorMove()
+        clearSelectionState("撤销")
         val beforeSnap = snapshot(ic)
+        when (val local = UndoHistory.tryUndo(ic, beforeSnap?.text, beforeSnap?.offset ?: 0)) {
+            is UndoHistory.ReplayResult.Applied -> {
+                Sound.play("gesture")
+                speechGate.markSkipNext(SystemClock.uptimeMillis())
+                val d = textChangeDelayMs()
+                scheduleAfterSelection(local.speech, afterSelMs = d, fallbackMs = SelectionOverrideTiming.fallbackMs(d))
+                EditOptions.invalidate()
+                return
+            }
+            UndoHistory.ReplayResult.Fallback -> Unit
+        }
         val before = beforeSnap?.text
         val beforeComplete = beforeSnap?.complete == true
         val ctxOk = try {
@@ -1915,9 +1938,8 @@ object EditActions {
         }
         var ctrlZSent = false
         if (!ctxOk) {
-            ctrlZSent = sendCtrlZ(ic)
+            ctrlZSent = sendCtrlZ(ic, shift = false)
         }
-        clearSelectionState("撤销")
         val generation = selectionGeneration
 
         fun finishOutcome(outcome: UndoVerifyPolicy.Outcome) {
@@ -1954,7 +1976,7 @@ object EditActions {
                 )
             ) {
                 // 部分编辑框 performContextMenuAction(undo) 返回 true 但未实际改动文本，完整等待后补发一次 Ctrl+Z
-                ctrlZSent = sendCtrlZ(ic)
+                ctrlZSent = sendCtrlZ(ic, shift = false)
                 postEdit(ic, generation, 100) { evaluateFinal(afterFallback = true) }
                 return
             }
@@ -1986,6 +2008,104 @@ object EditActions {
         }
     }
 
+    /** 重做（恢复上一次撤销）：优先使用模块本地 30 步重做栈，栈空或不可用时自动降级系统 redo / Ctrl+Shift+Z */
+    fun redo() {
+        val ic = ic() ?: return
+        ownFeedback = true
+        Voice.onManualInput()
+        try { ic.finishComposingText() } catch (_: Throwable) {}
+        Candidates.onCursorMove()
+        clearSelectionState("重做")
+        val beforeSnap = snapshot(ic)
+        when (val local = UndoHistory.tryRedo(ic, beforeSnap?.text, beforeSnap?.offset ?: 0)) {
+            is UndoHistory.ReplayResult.Applied -> {
+                Sound.play("gesture")
+                speechGate.markSkipNext(SystemClock.uptimeMillis())
+                val d = textChangeDelayMs()
+                scheduleAfterSelection(local.speech, afterSelMs = d, fallbackMs = SelectionOverrideTiming.fallbackMs(d))
+                EditOptions.invalidate()
+                return
+            }
+            UndoHistory.ReplayResult.Fallback -> Unit
+        }
+        val before = beforeSnap?.text
+        val beforeComplete = beforeSnap?.complete == true
+        val ctxOk = try {
+            ic.performContextMenuAction(android.R.id.redo)
+        } catch (t: Throwable) {
+            L.hookError("EditActions.redo", t)
+            false
+        }
+        var ctrlShiftZSent = false
+        if (!ctxOk) {
+            ctrlShiftZSent = sendCtrlZ(ic, shift = true)
+        }
+        val generation = selectionGeneration
+
+        fun finishOutcome(outcome: UndoVerifyPolicy.Outcome) {
+            when (outcome) {
+                UndoVerifyPolicy.Outcome.UNDONE -> {
+                    Sound.play("gesture")
+                    Speaker.speak("已恢复")
+                    EditOptions.invalidate()
+                }
+                UndoVerifyPolicy.Outcome.NO_EFFECT -> {
+                    Sound.play("boundary")
+                    Speaker.speak("没有可重做的内容")
+                }
+                UndoVerifyPolicy.Outcome.UNSUPPORTED -> {
+                    Sound.play("boundary")
+                    Speaker.speak("这个输入框不支持重做")
+                }
+            }
+        }
+
+        fun evaluateFinal(afterFallback: Boolean) {
+            val after = snapshot(ic)?.text
+            val changed = before != null && after != null && after != before
+            if (changed) {
+                finishOutcome(UndoVerifyPolicy.Outcome.UNDONE)
+                return
+            }
+            if (!afterFallback && UndoVerifyPolicy.shouldFallbackCtrlZ(
+                    ctxOk = ctxOk,
+                    beforePresent = before != null,
+                    beforeComplete = beforeComplete,
+                    afterPresent = after != null,
+                    changed = false,
+                )
+            ) {
+                ctrlShiftZSent = sendCtrlZ(ic, shift = true)
+                postEdit(ic, generation, 100) { evaluateFinal(afterFallback = true) }
+                return
+            }
+            finishOutcome(
+                UndoVerifyPolicy.decide(
+                    ctxOk = ctxOk,
+                    ctrlZSent = ctrlShiftZSent,
+                    beforePresent = before != null,
+                    beforeComplete = beforeComplete,
+                    afterPresent = after != null,
+                    changed = false,
+                )
+            )
+        }
+
+        postEdit(ic, generation, 70) {
+            val after = snapshot(ic)?.text
+            val changed = before != null && after != null && after != before
+            if (changed) {
+                finishOutcome(UndoVerifyPolicy.Outcome.UNDONE)
+                return@postEdit
+            }
+            if (before != null && beforeComplete && after != null) {
+                postEdit(ic, generation, 110) { evaluateFinal(afterFallback = false) }
+            } else {
+                evaluateFinal(afterFallback = false)
+            }
+        }
+    }
+
     /** 清空文本：优先采用 deleteSurroundingText(MAX_VALUE) 直清，残留时再走全选+延后删除兜底 */
     fun clearText() {
         val ic = ic() ?: return
@@ -1998,27 +2118,30 @@ object EditActions {
             Speaker.speak("编辑框为空")
             return
         }
+        val clearedFullText = if (s != null && s.complete && s.text.isNotEmpty()) s.text else ""
         val n = s?.text?.length ?: 0
         val delLen = maxOf(n + 100, 10000)
         ownFeedback = true
         TypingEcho.suppressDeleteFor()
         var deletedBySurrounding = false
         try {
-            TypingEcho.suppressingInput {
-                try { ic.finishComposingText() } catch (_: Throwable) {}
-                if (s != null && s.hasSelection) {
-                    try { ic.setSelection(0, 0) } catch (_: Throwable) {}
+            UndoHistory.suppressRecording {
+                TypingEcho.suppressingInput {
+                    try { ic.finishComposingText() } catch (_: Throwable) {}
+                    if (s != null && s.hasSelection) {
+                        try { ic.setSelection(0, 0) } catch (_: Throwable) {}
+                    }
+                    val d1 = ic.deleteSurroundingText(delLen, 0)
+                    val d2 = ic.deleteSurroundingText(0, delLen)
+                    deletedBySurrounding = d1 || d2
                 }
-                val d1 = ic.deleteSurroundingText(delLen, 0)
-                val d2 = ic.deleteSurroundingText(0, delLen)
-                deletedBySurrounding = d1 || d2
             }
         } catch (t: Throwable) {
             L.hookError("EditActions.clearText.surrounding", t)
         }
         val immediate = snapshot(ic)
         if (immediate != null && isEffectivelyEmpty(immediate.text)) {
-            finishClearSuccess()
+            finishClearSuccess(clearedFullText)
             return
         }
         val generation = selectionGeneration
@@ -2026,7 +2149,7 @@ object EditActions {
             val after = snapshot(ic)
             val stillHasText = after != null && !isEffectivelyEmpty(after.text)
             if (!stillHasText && (after != null || deletedBySurrounding)) {
-                finishClearSuccess()
+                finishClearSuccess(clearedFullText)
                 return@postEdit
             }
             // 兜底：部分自定义框不支持 deleteSurroundingText，改用全选后延后删除
@@ -2042,17 +2165,19 @@ object EditActions {
             postEdit(ic, generation, 45) {
                 TypingEcho.suppressDeleteFor()
                 var commitCleared = false
-                TypingEcho.suppressingInput {
-                    commitCleared = try { ic.commitText("", 1) } catch (_: Throwable) { false }
+                UndoHistory.suppressRecording {
+                    TypingEcho.suppressingInput {
+                        commitCleared = try { ic.commitText("", 1) } catch (_: Throwable) { false }
+                    }
                 }
                 postEdit(ic, generation, 45) {
                     val after2 = snapshot(ic)
                     if (after2 == null || isEffectivelyEmpty(after2.text)) {
-                        finishClearSuccess()
+                        finishClearSuccess(clearedFullText)
                     } else {
                         TypingEcho.suppressDeleteFor()
-                        send(KeyEvent.KEYCODE_DEL)
-                        verifyClearAfterDel(ic, generation, n, deletedBySurrounding || commitCleared, attempt = 0)
+                        UndoHistory.suppressRecording { send(KeyEvent.KEYCODE_DEL) }
+                        verifyClearAfterDel(ic, generation, n, deletedBySurrounding || commitCleared, attempt = 0, clearedFullText = clearedFullText)
                     }
                 }
             }
@@ -2070,7 +2195,14 @@ object EditActions {
     }
 
     /** 网页/WebView 的清空往往异步回传缓存，分 3 轮核验（60/140/260ms）；若前期 API 已返回成功则不再误报“不支持清空” */
-    private fun verifyClearAfterDel(ic: InputConnection, generation: Long, count: Int, apiAccepted: Boolean, attempt: Int) {
+    private fun verifyClearAfterDel(
+        ic: InputConnection,
+        generation: Long,
+        count: Int,
+        apiAccepted: Boolean,
+        attempt: Int,
+        clearedFullText: String = "",
+    ) {
         val delay = when (attempt) {
             0 -> 60L
             1 -> 140L
@@ -2079,16 +2211,16 @@ object EditActions {
         postEdit(ic, generation, delay) {
             val after = snapshot(ic)
             if (after == null || isEffectivelyEmpty(after.text)) {
-                finishClearSuccess()
+                finishClearSuccess(clearedFullText)
             } else if (attempt < 2) {
-                verifyClearAfterDel(ic, generation, count, apiAccepted, attempt + 1)
+                verifyClearAfterDel(ic, generation, count, apiAccepted, attempt + 1, clearedFullText)
             } else if (apiAccepted && (count == 0 || after.text.length < count)) {
                 // 参考天坦思路：网页/富文本输入连接已接收清空指令且字数下降，不再误报不支持
-                finishClearSuccess()
+                finishClearSuccess(clearedFullText)
             } else if (apiAccepted) {
                 // Chromium/Edge 网页清空后 snapshot 可能滞留旧缓存：不再误报“不支持清空”
                 L.i("清空文本：API 已受理但回读仍非空（len=${after.text.length}），按网页异步清空处理")
-                finishClearSuccess()
+                finishClearSuccess(clearedFullText)
             } else {
                 val sample = after.text.take(4).map { "U+%04X".format(it.code) }.joinToString(",")
                 L.w("清空核验失败：残留长度=${after.text.length}，首字符=$sample")
@@ -2099,7 +2231,10 @@ object EditActions {
         }
     }
 
-    private fun finishClearSuccess() {
+    private fun finishClearSuccess(clearedFullText: String = "") {
+        if (clearedFullText.isNotEmpty()) {
+            UndoHistory.recordExplicit(0, clearedFullText, "")
+        }
         Sound.play("gesture")
         speechGate.markSkipNext(SystemClock.uptimeMillis())
         Speaker.unmute()
@@ -2386,6 +2521,7 @@ object EditActions {
             return
         }
         val before = s?.text ?: ""
+        val cutStart = s?.let { it.offset + it.indexOf(minOf(it.start, it.end)) } ?: -1
         val selected = s?.let {
             if (!it.hasSelection) "" else it.text.substring(
                 it.indexOf(minOf(it.start, it.end)).coerceIn(0, it.text.length),
@@ -2416,6 +2552,9 @@ object EditActions {
             val after = snapshot(ic)?.text ?: before
             val cutDone = ok || after != before
             if (cutDone) {
+                if (cutStart >= 0 && selected.isNotEmpty()) {
+                    UndoHistory.recordExplicit(cutStart, selected, "")
+                }
                 finishSelection()
                 if (EditOptions.isSelecting) EditOptions.selectionEnded()
                 Sound.play("gesture")
@@ -2442,7 +2581,18 @@ object EditActions {
 
     fun paste() {
         val ic = ic() ?: return
-        val before = snapshot(ic)?.text ?: ""
+        val beforeSnap = snapshot(ic)
+        val before = beforeSnap?.text ?: ""
+        val pasteStart = beforeSnap?.let {
+            val idx = if (it.hasSelection) it.indexOf(minOf(it.start, it.end)) else it.indexOf(it.caret)
+            it.offset + idx
+        } ?: -1
+        val replaced = beforeSnap?.let {
+            if (!it.hasSelection) "" else it.text.substring(
+                it.indexOf(minOf(it.start, it.end)).coerceIn(0, it.text.length),
+                it.indexOf(maxOf(it.start, it.end)).coerceIn(0, it.text.length),
+            )
+        } ?: ""
         val clip = clipboardText()
         val ok = try {
             ic.performContextMenuAction(android.R.id.paste)
@@ -2453,12 +2603,14 @@ object EditActions {
         // 粘贴到底成没成，看编辑框里的字有没有变——
         // 有的编辑框（豆包的聊天输入框、Flutter 应用）返回 false，其实已经粘进去了，
         // 老版本照着返回值读“当前编辑框不支持”，用户明明看到字进来了（Bug6）。
-        checkPaste(ic, before, clip, ok, 0, fallbackTried = false)
+        checkPaste(ic, before, pasteStart, replaced, clip, ok, 0, fallbackTried = false)
     }
 
     private fun checkPaste(
         ic: InputConnection,
         before: String,
+        pasteStart: Int,
+        replaced: String,
         clip: String?,
         ok: Boolean,
         round: Int,
@@ -2476,6 +2628,9 @@ object EditActions {
                     null
                 }
                 val raw = inserted.ifEmpty { sel.orEmpty().ifEmpty { clip.orEmpty() } }
+                if (pasteStart >= 0 && (raw.isNotEmpty() || replaced.isNotEmpty())) {
+                    UndoHistory.recordExplicit(pasteStart, replaced, raw)
+                }
                 val label = plainLabel(raw)
                 // 读屏模式下读屏对“整段文字被替换”这件事经常一声不吭（用户反馈粘贴没播报），
                 // 所以粘贴结果一律由模块自己发一条播报（仍然是读屏念，内容由模块给）
@@ -2494,18 +2649,20 @@ object EditActions {
             }
             // 慢一点的编辑框再等一次
             if (round < 2) {
-                checkPaste(ic, before, clip, ok, round + 1, fallbackTried)
+                checkPaste(ic, before, pasteStart, replaced, clip, ok, round + 1, fallbackTried)
                 return@postDelayed
             }
             // 兜底：部分 WebView/Compose 编辑器不支持 performContextMenuAction(paste)，剪贴板有文本时直接 commitText
             if (!fallbackTried && !clip.isNullOrEmpty()) {
                 var committed = false
                 try {
-                    TypingEcho.suppressingInput { committed = ic.commitText(clip, 1) }
+                    UndoHistory.suppressRecording {
+                        TypingEcho.suppressingInput { committed = ic.commitText(clip, 1) }
+                    }
                 } catch (_: Throwable) {
                 }
                 if (committed) {
-                    checkPaste(ic, before, clip, ok = true, round = 2, fallbackTried = true)
+                    checkPaste(ic, before, pasteStart, replaced, clip, ok = true, round = 2, fallbackTried = true)
                     return@postDelayed
                 }
             }
@@ -2558,7 +2715,7 @@ object EditActions {
         ConfigSpec.ACT_SELECT_TEXT, ConfigSpec.ACT_DESELECT,
         ConfigSpec.ACT_DELETE_LEFT, ConfigSpec.ACT_DELETE_RIGHT,
         ConfigSpec.ACT_DELETE_PREV_SENTENCE, ConfigSpec.ACT_DELETE_NEXT_SENTENCE, ConfigSpec.ACT_ENTER,
-        ConfigSpec.ACT_CLEAR_TEXT, ConfigSpec.ACT_UNDO,
+        ConfigSpec.ACT_CLEAR_TEXT, ConfigSpec.ACT_UNDO, ConfigSpec.ACT_REDO,
         ConfigSpec.ACT_READ_EDITOR, ConfigSpec.ACT_READ_LINE, ConfigSpec.ACT_READ_ALL, ConfigSpec.ACT_READ_SELECTION,
         ConfigSpec.ACT_CHAR_COUNT, ConfigSpec.ACT_HINT,
         ConfigSpec.ACT_SELECT_ALL, ConfigSpec.ACT_COPY, ConfigSpec.ACT_PASTE, ConfigSpec.ACT_CUT,
@@ -2590,6 +2747,7 @@ object EditActions {
             ConfigSpec.ACT_DELETE_NEXT_SENTENCE -> deleteNextSentence()
             ConfigSpec.ACT_CLEAR_TEXT -> clearText()
             ConfigSpec.ACT_UNDO -> undo()
+            ConfigSpec.ACT_REDO -> redo()
             ConfigSpec.ACT_ENTER -> return enter()
             ConfigSpec.ACT_READ_EDITOR -> readEditor()
             ConfigSpec.ACT_READ_LINE -> readLine()
