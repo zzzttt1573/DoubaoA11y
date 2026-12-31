@@ -33,6 +33,21 @@ object XinzhiPassThrough {
         }
     }
 
+    fun reapply(ctx: Context, windowEligible: Boolean, panelOpen: Boolean) {
+        if (Build.VERSION.SDK_INT < 31) return
+        val eligible = windowEligible && !panelOpen && A11yState.xinzhiMain &&
+            A11yState.recording && Config.b("tatansFast")
+        val upperExpanded = eligible && FullscreenMode.active && FullscreenMode.wanted
+        val top = if (eligible && !upperExpanded) FullscreenMode.measuredKeyboardTop() else null
+        val next = XinzhiBroadcast.region(eligible, upperExpanded, top)
+        if (next == CLOSED) return
+        context = ctx
+        desired = next
+        sent = null
+        worker.removeCallbacks(deliver)
+        worker.post(deliver)
+    }
+
     fun close() = update(CLOSED)
 
     private fun update(next: Int) {

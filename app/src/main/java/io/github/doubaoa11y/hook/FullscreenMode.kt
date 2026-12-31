@@ -65,6 +65,9 @@ object FullscreenMode {
     private var lastInsetsLog = ""
     /** 上一次应用的布局（宽/高/键盘顶边），没变就不重复请求布局 */
     private var lastLayoutKey = ""
+    /** 本次全屏展开后是否已收到过直接触摸（已收过说明穿透已通，无需再跑延迟强制补发） */
+    @Volatile
+    private var touchedSinceAttach = false
 
     /** 该不该挂载上半屏手势层：开启模式常驻，或“仅在有候选字时”模式在有候选/联想时临时开启 */
     val wanted: Boolean
@@ -307,15 +310,14 @@ object FullscreenMode {
         if (first) {
             active = true
             failedReason = ""
+            touchedSinceAttach = false
             L.i("上半屏操作生效：窗口 ${winW}x$winH，键盘顶边 $kbTop，手势区高 $kbTop")
             // 区域穿透可用时交给输入法，否则继续保留读屏悬停。
             TouchGuard.pause()
-            // 窗口刚展开时区域可能尚未就绪，稍后补发。
-
-            // 重复同步区域是幂等的。
+            // 窗口刚展开时区域可能尚未就绪，若尚未收到直接触摸则按阶梯强制补发穿透。
             for (ms in longArrayOf(200L, 600L, 1200L)) {
                 ServiceHooks.later(ms, "FullscreenMode.pause") {
-                    if (active && !TouchGuard.isPaused) TouchGuard.pause()
+                    if (active && !touchedSinceAttach && !TouchGuard.isPaused) TouchGuard.pause(force = true)
                 }
             }
         }
@@ -484,6 +486,7 @@ object FullscreenMode {
         if (active || layer != null) KeyboardViewHooks.cancelModuleStream()
         val was = active
         active = false
+        touchedSinceAttach = false
         // 键盘收起就把编辑选项轮盘复位，下次弹出从“全选”开始
         ServiceHooks.guarded("FullscreenMode.detach.EditOptions.reset") { EditOptions.reset() }
         // 全屏触摸层（上半屏手势 + 键盘区自建触摸浏览）的状态一并清掉
@@ -541,6 +544,7 @@ object FullscreenMode {
     /** 键盘窗口根视图的触摸：落在手势区就交给手势层 */
     fun onRootTouch(root: View, ev: MotionEvent): Boolean {
         if (!active || !wanted) return false
+        touchedSinceAttach = true
         val l = layer ?: return false
         if (!l.isShown) return false
         // 手指按下在上半屏后，后续移动/抬手即使向下越界进入键盘区，也应继续交给手势层完成识别，
@@ -567,6 +571,10 @@ object FullscreenMode {
     fun onRootHover(root: View, ev: MotionEvent): Boolean {
         if (!active || !wanted) return false
         val l = layer ?: return false
+        if (ev.actionMasked == MotionEvent.ACTION_HOVER_ENTER &&
+            ServiceHooks.allowsPassThrough() && A11yState.active && !TatansBridge.panelOpenFast()) {
+            TouchGuard.reapplyPassThrough("全屏意外悬停自愈")
+        }
         // 新的一串悬停若直接落在下半屏键盘/工具栏区域，先清掉上半屏可能残留的悬停跟踪状态，
         // 避免随后下半屏的 HOVER_EXIT 被上半屏误吞。
         if (ev.actionMasked == MotionEvent.ACTION_HOVER_ENTER && l.isHoverTracking) {

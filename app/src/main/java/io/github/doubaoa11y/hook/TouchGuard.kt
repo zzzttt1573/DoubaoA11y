@@ -2,9 +2,30 @@ package io.github.doubaoa11y.hook
 
 /** 多读屏只使用区域穿透与实际收到的事件；不改变用户全局触摸浏览状态。 */
 object TouchGuard {
+    private const val REAPPLY_COOLDOWN_MS = 1500L
+    private var lastReapplyAt = 0L
+
     val isPaused: Boolean get() = ReaderControl.requested
     val needsLiftToType: Boolean get() = false
-    fun pause() { TatansBridge.refresh("全屏区域"); ReaderControl.sync() }
+    fun pause(force: Boolean = false) {
+        if (force) {
+            ServiceHooks.guarded("TouchGuard.pause.tatans") { TatansBridge.reapply("全屏区域补发") }
+            ServiceHooks.guarded("TouchGuard.pause.reader") { ReaderControl.reapply("全屏区域补发") }
+        } else {
+            TatansBridge.refresh("全屏区域")
+            ReaderControl.sync()
+        }
+    }
+
+    /** 全屏状态下意外收到悬停事件时触发（节流防刷），自动拉起已失效的读屏触摸穿透。 */
+    fun reapplyPassThrough(why: String) {
+        if (!ServiceHooks.windowShown) return
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastReapplyAt < REAPPLY_COOLDOWN_MS) return
+        lastReapplyAt = now
+        ServiceHooks.guarded("TouchGuard.reapply.tatans") { TatansBridge.reapply(why) }
+        ServiceHooks.guarded("TouchGuard.reapply.reader") { ReaderControl.reapply(why) }
+    }
     fun resume(why: String) {
         if (!ServiceHooks.windowShown) return
         ReaderControl.sync()

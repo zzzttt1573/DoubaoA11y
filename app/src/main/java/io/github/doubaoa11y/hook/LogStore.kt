@@ -413,7 +413,8 @@ object LogStore {
         if (hd.isNotBlank()) sb.append("Hook异常明细：\n").append(hd.trim()).append('\n')
         sb.append("手机：").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
             .append("，安卓 ").append(Build.VERSION.RELEASE).append("（API ").append(Build.VERSION.SDK_INT).append("）\n")
-        sb.append("状态：").append(A11yState.describe()).append('\n')
+        sb.append("状态：").append(A11yState.describe())
+            .append("，识别读屏=").append(A11yState.readerPackage.ifEmpty { "无" }).append('\n')
         try {
             val am = app.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
             val list = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
@@ -438,18 +439,48 @@ object LogStore {
         if (crash.isBlank() && run.isBlank()) return "还没有日志。请先打开“记录日志”，再去重现问题。"
         val head = header(app)
         val totalRoom = (COPY_CHARS - head.length).coerceAtLeast(1600)
-        val crashPart = if (crash.length > COPY_CRASH_BUDGET) {
-            val keep = crash.takeLast(COPY_CRASH_BUDGET)
-            keep.substringAfter('\n', keep)
+        val hasRealCrash = hasRealCrashContent(crash)
+        val text = if (!hasRealCrash && run.isNotBlank()) {
+            // 无真实崩溃/ANR 时优先把最新运行日志放前面，避免常规强停/回收记录被聊天软件截断顶掉运行日志
+            val exitBudget = minOf(crash.length, 900)
+            val exitPart = if (crash.length > exitBudget) {
+                crash.take(exitBudget).substringBeforeLast('\n', crash.take(exitBudget)) + "\n"
+            } else {
+                crash
+            }
+            val runRoom = (totalRoom - exitPart.length).coerceAtLeast(1200)
+            var runPart = if (run.length > runRoom) run.substring(run.length - runRoom) else run
+            if (runPart.length < run.length) runPart = runPart.substringAfter('\n', runPart)
+            head + runPart + exitPart
         } else {
-            crash
+            val crashPart = if (crash.length > COPY_CRASH_BUDGET) {
+                val keep = crash.takeLast(COPY_CRASH_BUDGET)
+                keep.substringAfter('\n', keep)
+            } else {
+                crash
+            }
+            val runRoom = (totalRoom - crashPart.length).coerceAtLeast(600)
+            var runPart = if (run.length > runRoom) run.substring(run.length - runRoom) else run
+            if (runPart.length < run.length) runPart = runPart.substringAfter('\n', runPart)
+            head + crashPart + runPart
         }
-        val runRoom = (totalRoom - crashPart.length).coerceAtLeast(600)
-        var runPart = if (run.length > runRoom) run.substring(run.length - runRoom) else run
-        if (runPart.length < run.length) runPart = runPart.substringAfter('\n', runPart)
-        val text = head + crashPart + runPart
         writeClipboardOnMain(app, text)
         return "已复制最近的日志，共 ${text.length} 个字，可以直接粘贴发给作者。日志很长的话，用“保存日志文件”发完整的。" + offHint()
+    }
+
+    private fun hasRealCrashContent(crash: String): Boolean {
+        if (crash.isBlank()) return false
+        return crash.contains("[Java闪退") ||
+            crash.contains("CRASH") ||
+            crash.contains("ANR") ||
+            crash.contains("INIT_FAILURE") ||
+            crash.contains("SIGSEGV") ||
+            crash.contains("SIGABRT") ||
+            crash.contains("SIGILL") ||
+            crash.contains("SIGBUS") ||
+            crash.contains("SIGFPE") ||
+            crash.contains("SIGSYS") ||
+            crash.contains("防闪退安全模式")
     }
 
     private fun writeClipboardOnMain(app: Context, text: String) {

@@ -117,6 +117,26 @@ object ReaderControl {
         }
     }
 
+    /** 全屏状态下穿透疑似失效时强制重发一次（仅对当前已持有或应持有的读屏通道生效）。 */
+    fun reapply(why: String) {
+        try {
+            val pkg = A11yState.readerPackage
+            val state = conditions(pkg)
+            context?.let { XinzhiPassThrough.reapply(it, state.windowEligible, state.panelOpen) }
+            if (policy.controls(pkg) && state.wantsPause) {
+                val imeOnly = pkg == ReaderControlTransport.DIANMING && !FullscreenMode.active
+                L.i("读屏穿透自愈（$why）：强制重发 $pkg（imeOnly=$imeOnly）")
+                if (!send(pkg, on = false, imeWindowOnly = imeOnly) && pkg == ReaderControlTransport.DIANMING) {
+                    rememberMode(null)
+                }
+            } else if (state.wantsPause) {
+                sync()
+            }
+        } catch (t: Throwable) {
+            L.hookError("ReaderControl.reapply", t)
+        }
+    }
+
     private fun restore() {
         policy.restore(::saveOwner) { pkg, on -> send(pkg, on, imeWindowOnly = false) }
     }

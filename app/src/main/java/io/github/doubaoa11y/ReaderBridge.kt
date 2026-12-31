@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.Looper
 import android.os.Parcel
+import android.os.SystemClock
 import android.view.WindowManager
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -41,10 +42,12 @@ object ReaderBridge {
     private const val TALKMAN_RECT = "com.nirenr.talkman.EXTRA_RECT_DATA"
 
     private val lock = Any()
+    private const val BIND_TIMEOUT_MS = 4000L
     private var appCtx: Context? = null
     private var remote: IBinder? = null
     private var binding = false
     private var bound = false
+    private var bindStartedAt = 0L
     private var requestGeneration = 0L
     @Volatile
     private var lastSuppressed = false
@@ -89,14 +92,23 @@ object ReaderBridge {
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
+            val ctx: Context?
+            val wasBound: Boolean
             val latch: CountDownLatch?
             synchronized(lock) {
+                ctx = appCtx
                 remote = null
+                binding = false
+                wasBound = bound
+                bound = false
                 lastSuppressed = false
                 latch = waitLatch
                 waitLatch = null
             }
             latch?.countDown()
+            if (wasBound && ctx != null) {
+                runCatching { ctx.unbindService(this) }
+            }
         }
 
         override fun onBindingDied(name: ComponentName?) {
@@ -156,8 +168,21 @@ object ReaderBridge {
                 unlinkTokenLocked()
                 return result(false, true)
             }
+            val staleDead = remote != null && remote?.isBinderAlive != true
+            val bindTimedOut = binding && remote == null &&
+                SystemClock.uptimeMillis() - bindStartedAt >= BIND_TIMEOUT_MS
+            if (staleDead || bindTimedOut) {
+                if (bound) runCatching { c.unbindService(conn) }
+                remote = null
+                binding = false
+                bound = false
+                lastSuppressed = false
+                waitLatch?.countDown()
+                waitLatch = null
+            }
             if (!bound && remote == null) {
                 binding = true
+                bindStartedAt = SystemClock.uptimeMillis()
                 waitLatch = CountDownLatch(1)
                 bound = try {
                     c.bindService(Intent(TATANS_ACTION).setPackage(TATANS_PKG), conn, Context.BIND_AUTO_CREATE)
@@ -367,9 +392,13 @@ internal object ReaderControlTransport {
     val CONTROL_PACKAGES = setOf("com.bjbyhd.voiceback", "com.bjbyhd.screenreader", DIANMING)
 
     private const val DM_LEGACY = -1
+    private const val DM_BIND_TIMEOUT_MS = 4000L
     private val dmLock = Any()
+    private var dmAppCtx: Context? = null
     private var dmRemote: IBinder? = null
     private var dmBinding = false
+    private var dmBound = false
+    private var dmBindStartedAt = 0L
     private var dmLatch: CountDownLatch? = null
 
     private val dmConn = object : ServiceConnection {
@@ -383,24 +412,41 @@ internal object ReaderControlTransport {
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
+            val ctx: Context?
+            val wasBound: Boolean
             val latch: CountDownLatch?
             synchronized(dmLock) {
+                ctx = dmAppCtx
                 dmRemote = null
+                dmBinding = false
+                wasBound = dmBound
+                dmBound = false
                 latch = dmLatch
                 dmLatch = null
             }
             latch?.countDown()
+            if (wasBound && ctx != null) {
+                runCatching { ctx.unbindService(this) }
+            }
         }
 
         override fun onBindingDied(name: ComponentName?) {
+            val ctx: Context?
+            val wasBound: Boolean
             val latch: CountDownLatch?
             synchronized(dmLock) {
+                ctx = dmAppCtx
                 dmRemote = null
                 dmBinding = false
+                wasBound = dmBound
+                dmBound = false
                 latch = dmLatch
                 dmLatch = null
             }
             latch?.countDown()
+            if (wasBound && ctx != null) {
+                runCatching { ctx.unbindService(this) }
+            }
         }
     }
 
@@ -476,13 +522,29 @@ internal object ReaderControlTransport {
     // 不缓存穿透请求，避免隐藏后绑定成功或重连时执行旧命令。
     private fun dianmingBinder(c: Context): IBinder? {
         val latch = synchronized(dmLock) {
-            dmRemote?.let { return it }
+            val existing = dmRemote
+            if (existing != null && existing.isBinderAlive) return existing
+            val staleDead = existing != null
+            val bindTimedOut = dmBinding &&
+                SystemClock.uptimeMillis() - dmBindStartedAt >= DM_BIND_TIMEOUT_MS
+            if (staleDead || bindTimedOut) {
+                val oldCtx = dmAppCtx
+                if (dmBound && oldCtx != null) runCatching { oldCtx.unbindService(dmConn) }
+                dmRemote = null
+                dmBinding = false
+                dmBound = false
+                dmLatch?.countDown()
+                dmLatch = null
+            }
             if (!dmBinding) {
                 val app = c.applicationContext ?: c
+                dmAppCtx = app
+                dmBindStartedAt = SystemClock.uptimeMillis()
                 dmLatch = CountDownLatch(1)
                 dmBinding = try {
                     app.bindService(Intent(DIANMING_ACTION).setPackage(DIANMING), dmConn, Context.BIND_AUTO_CREATE)
                 } catch (_: Throwable) { false }
+                dmBound = dmBinding
                 if (!dmBinding) dmLatch = null
             }
             dmLatch
@@ -492,7 +554,7 @@ internal object ReaderControlTransport {
                 Thread.currentThread().interrupt()
             }
         }
-        return synchronized(dmLock) { dmRemote }
+        return synchronized(dmLock) { dmRemote?.takeIf { it.isBinderAlive } }
     }
 
     private fun transactDianmingImePassthrough(b: IBinder, enable: Boolean): Boolean {

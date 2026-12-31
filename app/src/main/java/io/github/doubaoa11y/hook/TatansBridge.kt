@@ -67,6 +67,16 @@ object TatansBridge {
     private var am: AccessibilityManager? = null
     private var binding = false
     private var bound = false
+    private var bindStartedAt = 0L
+    private const val BIND_TIMEOUT_MS = 4000L
+    private val bindTimeoutRunner = Runnable {
+        if (binding && remote == null) {
+            L.w("天坦读屏直连绑定超时，重置连接并尝试代理重连")
+            val c = ctx
+            disconnect()
+            if (c != null && wanted()) connectViaProxy(c)
+        }
+    }
     @Volatile
     private var viaProxy = false
     @Volatile
@@ -136,6 +146,7 @@ object TatansBridge {
     private fun newConnection() = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             if (connection !== this || service == null) return
+            main.removeCallbacks(bindTimeoutRunner)
             binding = true
             val gen = ++connGeneration
             remote = service
@@ -282,8 +293,18 @@ object TatansBridge {
 
     private fun connect() {
         val c = ctx ?: return
-        if (remote != null || binding || viaProxy || proxyConnecting) return
+        if (remote != null && remote?.isBinderAlive != true) {
+            L.w("天坦读屏连接已失效，重新建立连接")
+            disconnect()
+        }
         val now = SystemClock.uptimeMillis()
+        if (binding && remote == null && now - bindStartedAt >= BIND_TIMEOUT_MS) {
+            L.w("天坦读屏直连绑定超时，切换代理重试")
+            disconnect()
+            connectViaProxy(c)
+            return
+        }
+        if (remote != null || binding || viaProxy || proxyConnecting) return
         if (now < retryAfter) return
         val conn = newConnection()
         connection = conn
@@ -291,6 +312,9 @@ object TatansBridge {
             binding = c.bindService(Intent(ACTION).setPackage(PKG), conn, Context.BIND_AUTO_CREATE)
             bound = binding
             if (binding) {
+                bindStartedAt = now
+                main.removeCallbacks(bindTimeoutRunner)
+                main.postDelayed(bindTimeoutRunner, BIND_TIMEOUT_MS)
                 L.i("正在连接天坦读屏的输入法接口")
                 return
             }
@@ -368,6 +392,7 @@ object TatansBridge {
     }
 
     private fun disconnect() {
+        main.removeCallbacks(bindTimeoutRunner)
         val oldRemote = remote
         val oldConnection = connection
         val wasBound = bound
@@ -376,6 +401,7 @@ object TatansBridge {
         connection = null
         binding = false
         bound = false
+        bindStartedAt = 0L
         remote = null
         viaProxy = false
         proxyConnecting = false
@@ -513,7 +539,29 @@ object TatansBridge {
         return want
     }
 
-    fun update(why: String) {
+    /** 强制重发当前穿透状态（绕过缓存短路，必要时重建失效连接），用于全屏补发与悬停自愈。 */
+    fun reapply(why: String) {
+        try {
+            if (wanted()) {
+                val b = remote
+                if (b != null && !b.isBinderAlive) {
+                    disconnect()
+                }
+                if (remote == null && !viaProxy) {
+                    connect()
+                } else {
+                    update(why, force = true)
+                }
+            }
+            if (talkmanWanted()) {
+                update(why, force = true)
+            }
+        } catch (t: Throwable) {
+            L.hookError("TatansBridge.reapply", t)
+        }
+    }
+
+    fun update(why: String, force: Boolean = false) {
         val tatans = (remote != null || viaProxy) && wanted()
         val talkman = try {
             talkmanWanted()
@@ -527,15 +575,15 @@ object TatansBridge {
             if (tatans) {
                 val suppress = wantTatansSuppress(panelOpen)
                 val tatansWant = if (suppress) tatansFullRect(ctx, want) else want
-                send(tatansWant, why, suppress)
+                send(tatansWant, why, suppress, force = force)
             }
             if (talkman) {
                 val targetPkg = activeTalkmanPackage() ?: talkmanLastPkg
                 if (targetPkg != talkmanLastPkg && !talkmanLastSent.isEmpty) {
                     sendTalkman(Rect(), "切换解说包", talkmanLastPkg)
                 }
-                if (talkmanDirty || talkmanPending != null || want != talkmanLastSent || targetPkg != talkmanLastPkg) {
-                    sendTalkman(want, why, targetPkg)
+                if (force || talkmanDirty || talkmanPending != null || want != talkmanLastSent || targetPkg != talkmanLastPkg) {
+                    sendTalkman(want, why, targetPkg, force = force)
                 }
             }
         } catch (t: Throwable) {
@@ -553,12 +601,12 @@ object TatansBridge {
         main.postDelayed(retryTransmission, 1000)
     }
 
-    private fun sendTalkman(r: Rect, why: String, targetPkg: String = activeTalkmanPackage() ?: talkmanLastPkg) {
+    private fun sendTalkman(r: Rect, why: String, targetPkg: String = activeTalkmanPackage() ?: talkmanLastPkg, force: Boolean = false) {
         val c = ctx ?: return
         val pkg = if (ReaderDetection.isTalkman(targetPkg)) targetPkg else TALKMAN
         val copy = Rect(r)
         talkmanUsed = true
-        if (talkmanPending == copy && talkmanLastPkg == pkg) return
+        if (!force && talkmanPending == copy && talkmanLastPkg == pkg) return
         talkmanPending = copy
         talkmanLastPkg = pkg
         val session = ServiceHooks.generation
@@ -600,12 +648,17 @@ object TatansBridge {
         }
     }
 
-    private fun send(r: Rect, why: String, suppress: Boolean = false) {
+    private fun send(r: Rect, why: String, suppress: Boolean = false, force: Boolean = false) {
         val b = remote
         val c = ctx ?: return
+        if (force && b != null && !b.isBinderAlive) {
+            disconnect()
+            if (wanted()) connect()
+            return
+        }
         if (binding || (b == null && !viaProxy)) return
         val request = Rect(r) to suppress
-        if (desired == request) {
+        if (!force && desired == request) {
             if (r.isEmpty && !wanted() && applied?.let { it.generation == connGeneration && it.area.isEmpty && !it.suppressed } == true)
                 disconnect()
             return
@@ -619,7 +672,7 @@ object TatansBridge {
                     check(proxyTatans(c, request.first, suppress)?.getBoolean("applied") == true)
                 } else if (suppress) {
                     transactPassThrough(b, request.first)
-                    if (currentSuppressed != true) transactPerformAction(b, ACTION_IME_EXPANDED)
+                    if (force || currentSuppressed != true) transactPerformAction(b, ACTION_IME_EXPANDED)
                 } else {
                     // 上一条即使在主线程已过期，只要远端执行过，仍必须撤销。
                     val needReset = currentSuppressed != false || request.first.isEmpty
