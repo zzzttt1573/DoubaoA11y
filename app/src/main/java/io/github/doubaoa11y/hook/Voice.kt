@@ -204,12 +204,13 @@ object Voice {
             voiceSendPending = false
             main.removeCallbacksAndMessages(voiceSendToken)
             sentDirectly = true
-            speakFinal("说完即发收起", echoToken)
+            speakFinal("说完即发收起", echoToken, readFullOnSend = true)
         }
         if (KeyboardOps.isAssistSendInFlight()) {
-            // 语音触发的超级发送正在回传结果：保留 echoToken，避免“已发送：xxx”在键盘瞬间收起时被吞
+            // 语音触发的超级发送正在回传结果：保留 echoToken，避免“已发送”在键盘瞬间收起时被吞
             expectedFinalCommit = null
             confirmedWritten = ""
+            fullDraftBeforeSend = ""
             sentDirectly = false
             sendRequested = null
             nativeSendAttempted = false
@@ -245,6 +246,8 @@ object Voice {
     @Volatile
     private var lastSpokenAt = 0L
     @Volatile
+    private var fullDraftBeforeSend = ""
+    @Volatile
     private var sendRequested: Boolean? = null
     @Volatile
     private var nativeSendAttempted = false
@@ -254,7 +257,7 @@ object Voice {
     private var suppressNewlineUntil = 0L
     private val voiceSendToken = Any()
 
-    /** 记录空格长按松手时是否明确要求发送（true=松手发送，false=松手仅上屏）。 */
+    /** 记录空格长按松手时是否明确要求发送（true=右上滑松手发送，false=松手仅上屏）。 */
     fun markSendRequested(send: Boolean, suppressNewline: Boolean = false) {
         sendRequested = send
         if (send && suppressNewline && Config.b("superSendFallback")) {
@@ -266,10 +269,18 @@ object Voice {
 
     private fun clearVoiceSendState() {
         sendRequested = null
+        fullDraftBeforeSend = ""
         nativeSendAttempted = false
         voiceSendPending = false
         suppressNewlineUntil = 0L
         main.removeCallbacksAndMessages(voiceSendToken)
+    }
+
+    private fun captureFullDraft(fallback: String): String {
+        if (!InputPrivacy.mayRead() || InputPrivacy.isCurrentPassword()) return ""
+        val ic = try { ViewA11yHooks.service?.currentInputConnection } catch (_: Throwable) { null }
+        val draft = if (ic != null) KeyboardOps.readDraftForSpeech(ic) else ""
+        return draft.ifEmpty { fallback.trim() }
     }
 
     private fun expectsVoiceSend(): Boolean = when (sendRequested) {
@@ -300,12 +311,14 @@ object Voice {
         // 若豆包自身已尝试原生发送且编辑框已清空或已跳转，直接按原生发送成功收尾，不重复发送
         if (nativeSendAttempted && (ic == null || !ServiceHooks.windowShown || KeyboardOps.draftEmpty(ic) == true)) {
             sentDirectly = true
-            speakFinal("说完即发", generation)
+            speakFinal("说完即发", generation, readFullOnSend = true)
             return
         }
+        val fullFallback = captureFullDraft(fullDraftBeforeSend.ifEmpty { text })
         // 原生发送未触发或未生效：交由超级发送完成发送（优先自带接口，不可用则模拟点击附近发送按钮）
         val dispatched = KeyboardOps.superSendFromVoice(
-            spokenText = text,
+            spokenText = fullFallback,
+            readFullText = true,
             skipExplicit = nativeSendAttempted,
         ) { ok, resultMsg ->
             finishVoiceSuperSend(generation, text, ok, resultMsg)
@@ -331,10 +344,8 @@ object Voice {
         lastSpokenText = text
         lastSpokenAt = SystemClock.uptimeMillis()
         if (ok) {
-            if (Config.b("speakVoiceCommit") && InputPrivacy.mayRead() && !InputPrivacy.isCurrentPassword()) {
-                L.i("语音识别结果（超级发送成功）")
-                TypingEcho.voiceResult(resultMsg)
-            }
+            L.i("语音识别结果（超级发送成功）")
+            Speaker.speak(resultMsg)
         } else {
             Speaker.unmute()
             Sound.play("boundary")
@@ -346,7 +357,7 @@ object Voice {
         }
     }
 
-    /** 语音会话收尾期间触发了直接发送（如“说完即发”），立即播报“已发送：xxx”。 */
+    /** 语音会话收尾期间触发了直接发送（右上滑发送 / “说完即发”），播报“已发送：<编辑框全文>”。 */
     fun onEditorAction(actionId: Int) {
         val text = confirmedWritten.trim().ifEmpty {
             if (SystemClock.uptimeMillis() - lastSpokenAt in 0L..500L) lastSpokenText else ""
@@ -368,12 +379,15 @@ object Voice {
         sentDirectly = true
         if (!recording) {
             if (!spoken) {
-                speakFinal("说完即发", echoToken)
-            } else if (Config.b("speakVoiceCommit") && InputPrivacy.mayRead() && !InputPrivacy.isCurrentPassword()) {
-                // 刚才 0ms 已开始播报正文，紧接着触发了“说完即发”：立即覆盖改播“已发送：xxx”
+                speakFinal("说完即发", echoToken, readFullOnSend = true)
+            } else {
                 lastSpokenAt = 0L
-                L.i("语音识别结果（说完即发补报）：「$text」")
-                TypingEcho.voiceResult("已发送：$text")
+                val full = if (InputPrivacy.mayRead() && !InputPrivacy.isCurrentPassword()) {
+                    fullDraftBeforeSend.ifEmpty { text }
+                } else ""
+                val msg = if (full.isNotEmpty()) "已发送：$full" else "已发送"
+                L.i("语音识别结果（说完即发补报全文）")
+                Speaker.speak(msg)
             }
         }
     }
@@ -386,6 +400,8 @@ object Voice {
         confirmedWritten = text
         if (!recording) {
             if (!commit) expectedFinalCommit = text
+            // 在豆包或宿主触发原生发送清空编辑框之前，立即快照编辑框完整全文（含原有文字+新上屏语音文字）
+            fullDraftBeforeSend = captureFullDraft(text.trim())
             if (expectsVoiceSend() && Config.b("superSendFallback")) {
                 // 给豆包原生发送留 300ms 窗口，避免与原生动作撞车或先念正文再念“已发送”
                 scheduleVoiceSendCheck(text.trim(), echoToken, 300L)
@@ -502,8 +518,7 @@ object Voice {
         }
     }
 
-    private fun speakFinal(why: String, generation: Long = echoToken) {
-        if (!InputPrivacy.mayRead() || InputPrivacy.isCurrentPassword()) return
+    private fun speakFinal(why: String, generation: Long = echoToken, readFullOnSend: Boolean = false) {
         val pair = synchronized(echoGate) {
             if (spoken || generation != echoToken) return
             val text = confirmedWritten.trim()
@@ -518,12 +533,21 @@ object Voice {
         val (t, sent) = pair
         lastSpokenText = t
         lastSpokenAt = SystemClock.uptimeMillis()
-        val spokenText = if (sent) "已发送：$t" else t
-        if (!Config.b("speakVoiceCommit")) {
-            L.i("语音识别结果（$why，直发=$sent，已关闭上屏朗读）：「$t」")
+        if (sent) {
+            val full = if (readFullOnSend && InputPrivacy.mayRead() && !InputPrivacy.isCurrentPassword()) {
+                fullDraftBeforeSend.ifEmpty { t }
+            } else ""
+            val spokenText = if (full.isNotEmpty()) "已发送：$full" else "已发送"
+            L.i("语音识别结果（$why，直发=true，全文=$readFullOnSend）")
+            Speaker.speak(spokenText)
             return
         }
-        L.i("语音识别结果（$why，直发=$sent）：「$t」")
-        TypingEcho.voiceResult(spokenText)
+        if (!InputPrivacy.mayRead() || InputPrivacy.isCurrentPassword()) return
+        if (!Config.b("speakVoiceCommit")) {
+            L.i("语音识别结果（$why，直发=false，已关闭上屏朗读）：「$t」")
+            return
+        }
+        L.i("语音识别结果（$why，直发=false）：「$t」")
+        TypingEcho.voiceResult(t)
     }
 }

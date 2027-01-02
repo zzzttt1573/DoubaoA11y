@@ -268,11 +268,10 @@ object KeyboardOps {
         }
     }
 
-    /** 监听键盘原生「发送」按键：点击后若编辑框清空或同框重启则补报“已发送：xxx”，未发送成功不报失败干扰原逻辑。 */
+    /** 监听键盘原生「发送」按键：点击后若编辑框清空或同框重启则补报“已发送”，未发送成功不报失败干扰原逻辑。 */
     fun watchExternalSend() {
         if (pendingSend != null) return
         val c = ic() ?: return
-        val preview = readDraftForSpeech(c)
         if (draftEmpty(c) == true) return
         val token = Any()
         pendingSend = token
@@ -283,8 +282,7 @@ object KeyboardOps {
         fun finishSpoken() {
             if (pendingSend !== token) return
             cancelPendingSend()
-            val spoken = if (preview.isNotEmpty()) "已发送：$preview" else "已发送"
-            Speaker.speak(spoken)
+            Speaker.speak("已发送")
         }
 
         fun check(attempt: Int) {
@@ -334,13 +332,13 @@ object KeyboardOps {
         return Candidates.editorSelectionEmpty ?: true
     }
 
-    /** 发送前有界读取编辑框文本用于“已发送：xxx”播报（严守密码框隐私保护，避免全文大拷贝）。 */
-    private fun readDraftForSpeech(c: InputConnection): String {
+    /** 发送前有界读取编辑框全文用于语音右上滑发送后的“已发送：xxx”播报（严守密码框隐私保护，避免无上限全文拷贝）。 */
+    internal fun readDraftForSpeech(c: InputConnection): String {
         if (!InputPrivacy.mayRead() || InputPrivacy.isCurrentPassword()) return ""
         val extracted = try {
             val req = ExtractedTextRequest().apply {
-                hintMaxChars = 500
-                hintMaxLines = 20
+                hintMaxChars = 2000
+                hintMaxLines = 50
             }
             c.getExtractedText(req, 0)?.text?.toString()
         } catch (_: Throwable) {
@@ -349,23 +347,25 @@ object KeyboardOps {
         val raw = if (!extracted.isNullOrBlank()) {
             extracted
         } else {
-            val before = runCatching { c.getTextBeforeCursor(200, 0)?.toString().orEmpty() }.getOrDefault("")
-            val after = runCatching { c.getTextAfterCursor(200, 0)?.toString().orEmpty() }.getOrDefault("")
+            val before = runCatching { c.getTextBeforeCursor(1000, 0)?.toString().orEmpty() }.getOrDefault("")
+            val after = runCatching { c.getTextAfterCursor(1000, 0)?.toString().orEmpty() }.getOrDefault("")
             before + after
         }
         val normalized = raw.trim()
-        return if (normalized.length > 300) normalized.take(300) else normalized
+        return if (normalized.length > 1000) normalized.take(1000) else normalized
     }
 
-    /** 供语音输入收尾自动发送调用：复用超级发送全链路，并直接播报“已发送：xxx”。 */
+    /** 供语音输入收尾自动发送调用：复用超级发送全链路，发送成功后朗读编辑框全文。 */
     fun superSendFromVoice(
         spokenText: String,
+        readFullText: Boolean = true,
         skipExplicit: Boolean = false,
         onComplete: ((Boolean, String) -> Unit)? = null,
     ): Boolean = superSend(
         hideAfter = false,
         fromToolbar = true,
         presetText = spokenText,
+        readFullText = readFullText,
         skipExplicit = skipExplicit,
         retryNotFoundOnce = true,
         onComplete = onComplete,
@@ -376,12 +376,13 @@ object KeyboardOps {
      * 1. 先判断编辑框是否自带发送接口（EditorInfo 显式发送/搜索/前往动作，或豆包 onSendStateChanged 确认原生发送可用），
      *    可用时优先走自带原生接口并核验；
      * 2. 编辑框无发送接口或原生接口未生效时，再通过 AssistAccessibilityService 按提示词模拟点击附近发送/评论/搜索按钮；
-     * 3. 无论走原生接口还是辅助点击，发送成功统一播报“已发送：xxx”（空框或密码框播报“已发送”）。
+     * 3. 语音输入后发送（readFullText=true，含右上滑发送与说完即发）播报“已发送：<编辑框全文>”，其余发送统一播报“已发送”。
      */
     fun superSend(
         hideAfter: Boolean,
         fromToolbar: Boolean = false,
         presetText: String = "",
+        readFullText: Boolean = false,
         skipExplicit: Boolean = false,
         retryNotFoundOnce: Boolean = false,
         onComplete: ((Boolean, String) -> Unit)? = null,
@@ -405,9 +406,9 @@ object KeyboardOps {
         nativeSendDispatched = false
         pendingSendIsNav = false
         pendingRestartHandler = null
-        var sentPreview = presetText.trim()
+        var sentPreview = if (readFullText) presetText.trim() else ""
 
-        fun spokenSent(): String = if (sentPreview.isNotEmpty()) "已发送：$sentPreview" else "已发送"
+        fun spokenSent(): String = if (readFullText && sentPreview.isNotEmpty()) "已发送：$sentPreview" else "已发送"
 
         fun failure(msg: String = "发送失败") {
             if (pendingSend !== token) return
@@ -574,8 +575,11 @@ object KeyboardOps {
                     failure("请先上屏后再发送")
                     return@post
                 }
-                if (sentPreview.isEmpty()) {
-                    sentPreview = readDraftForSpeech(curIc)
+                if (readFullText) {
+                    val liveDraft = readDraftForSpeech(curIc)
+                    if (liveDraft.isNotEmpty()) {
+                        sentPreview = liveDraft
+                    }
                 }
                 val isEmpty = draftEmpty(curIc) == true
                 wasEmptyBeforeSend = isEmpty
