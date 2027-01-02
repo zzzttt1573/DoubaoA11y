@@ -7,7 +7,7 @@ import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import java.util.WeakHashMap
 
-/** 统一文本回声（天坦读屏屏蔽 16/8192 期间）。只读操作成功后确认的变化，密码框和无法查询的编辑器保守不补读。 */
+/** 统一文本回声（天坦全屏屏蔽 / 点明整屏穿透静默 16/8192 期间）。只读操作成功后确认的变化，密码框和无法查询的编辑器保守不补读。 */
 object TypingEcho {
     private val main = Handler(Looper.getMainLooper())
     private val composing = WeakHashMap<InputConnection, Composing>()
@@ -29,7 +29,7 @@ object TypingEcho {
     }
     private data class PendingDelete(val session: Long, val connection: InputConnection, val before: Snapshot)
     private val enabled: Boolean
-        get() = A11yState.recording && TatansBridge.readerEventsSuppressed &&
+        get() = A11yState.recording && !Speaker.readerWillSpeak() &&
             ViewA11yHooks.service?.currentInputEditorInfo != null
     fun observing(): Boolean = enabled
     private fun inputSuppressed(): Boolean = suppressInputSyncDepth > 0 || SystemClock.uptimeMillis() < suppressInputUntil

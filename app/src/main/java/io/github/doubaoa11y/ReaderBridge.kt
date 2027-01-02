@@ -574,12 +574,12 @@ internal object ReaderControlTransport {
         }
     }
 
-    /** 点明处于 TouchExplorationClosed 穿透态时会静默无障碍事件播报，直接通过已绑定的 ISpeakService 播报 */
+    /** 点明处于 TouchExplorationClosed 穿透态时会静默无障碍事件播报，优先走 tx=39 主语音库通道，失败再回退 tx=57 */
     fun speakDianming(c: Context, text: String): Boolean {
         if (text.isEmpty()) return false
         val b = synchronized(dmLock) { dmRemote } ?: return false
-        if (transactDianmingSpeak3(b, text)) return true
-        return transactDianmingSpeak4(b, text)
+        if (transactDianmingSpeak4(b, text)) return true
+        return transactDianmingSpeak3(b, text)
     }
 
     fun stopDianming(c: Context) {
