@@ -155,6 +155,24 @@ class SettingsProvider : ContentProvider() {
                 ReaderBridge.dianmingSpeak(ctx, text)
             }
             "dianmingStop" -> ReaderBridge.dianmingStop(ctx)
+            "assistAction" -> Bundle().apply {
+                if (!p.getBoolean("moduleOn", true)) {
+                    putString("status", AssistAccessibilityService.STATUS_DISABLED)
+                } else {
+                    when (arg) {
+                        "superSend" -> {
+                            val rawWords = extras?.getString("words")
+                                ?: p.getString("superSendWords", "")
+                            val keywords = SuperSendRule.parseKeywords(rawWords)
+                            val res = AssistAccessibilityService.performSuperSendIfReady(ctx, keywords)
+                            putString("status", res.status)
+                            if (res.matchedLabel.isNotEmpty()) putString("matchedLabel", res.matchedLabel)
+                            if (res.diag.isNotEmpty()) putString("diag", res.diag)
+                        }
+                        else -> throw IllegalArgumentException("不支持的辅助操作")
+                    }
+                }
+            }
             else -> throw IllegalArgumentException("不支持的设置操作")
         }
         } finally { Binder.restoreCallingIdentity(identity) }

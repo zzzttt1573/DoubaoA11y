@@ -39,6 +39,7 @@ object ToolbarInject {
     const val KEY_DELETE_RIGHT = "btn_a11y_delete_right"
     const val KEY_READ_EDITOR = "btn_a11y_read_editor"
     const val KEY_PASTE = "btn_a11y_paste"
+    const val KEY_SUPER_SEND = "btn_a11y_super_send"
     const val KEY_VOICE_SEND = "btn_toolbar_voice_send"
 
     private const val MODULE_PAGE_VIEW_TYPE = 0x5A110001
@@ -139,6 +140,14 @@ object ToolbarInject {
             configKey = "pasteToolbar",
             onClick = { _ ->
                 if (A11yState.recording) EditActions.paste()
+            },
+        ),
+        CustomTool(
+            key = KEY_SUPER_SEND,
+            label = "超级发送",
+            configKey = "superSendToolbar",
+            onClick = { _ ->
+                if (A11yState.recording) KeyboardOps.superSend(hideAfter = false, fromToolbar = true)
             },
         ),
     )
@@ -1133,6 +1142,7 @@ object ToolbarInject {
                 KEY_DELETE_RIGHT -> drawDeleteRight(canvas, rect)
                 KEY_READ_EDITOR -> drawReadEditor(canvas, rect)
                 KEY_PASTE -> drawPaste(canvas, rect)
+                KEY_SUPER_SEND -> drawSuperSend(canvas, rect)
                 else -> canvas.drawCircle(rect.centerX(), rect.centerY(), minOf(rect.width(), rect.height()) * 0.35f, strokePaint)
             }
         }
@@ -1221,6 +1231,29 @@ object ToolbarInject {
             canvas.drawRoundRect(clip, 1.5f * density, 1.5f * density, strokePaint)
             canvas.drawLine(board.left + w * 0.14f, board.top + h * 0.28f, board.right - w * 0.14f, board.top + h * 0.28f, strokePaint)
             canvas.drawLine(board.left + w * 0.14f, board.top + h * 0.48f, board.right - w * 0.22f, board.top + h * 0.48f, strokePaint)
+        }
+
+        /** 超级发送：纸飞机发送轮廓 */
+        private fun drawSuperSend(canvas: Canvas, rect: RectF) {
+            val w = rect.width()
+            val h = rect.height()
+            val tipX = rect.right - w * 0.06f
+            val tipY = rect.top + h * 0.14f
+            val leftX = rect.left + w * 0.08f
+            val midY = rect.top + h * 0.44f
+            val tailX = rect.left + w * 0.44f
+            val tailY = rect.top + h * 0.56f
+            val botX = rect.left + w * 0.56f
+            val botY = rect.bottom - h * 0.08f
+            val path = android.graphics.Path().apply {
+                moveTo(leftX, midY)
+                lineTo(tipX, tipY)
+                lineTo(botX, botY)
+                lineTo(tailX, tailY)
+                close()
+            }
+            canvas.drawPath(path, strokePaint)
+            canvas.drawLine(tailX, tailY, tipX, tipY, strokePaint)
         }
 
         /** 上半屏手势：圆角屏幕框 + 上下分界线 + 上半屏十字滑动手势 */

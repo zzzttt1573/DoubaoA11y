@@ -128,6 +128,14 @@ object JniHooks {
                     val msg = p.args.firstOrNull { it is CharSequence && it.isNotBlank() }?.toString()?.trim()
                     if (!msg.isNullOrEmpty()) KeyboardOps.onToolbarTip(msg)
                 }
+                if (name == "onSendStateChanged" && A11yState.recording) {
+                    val enabled = when (val first = p.args.firstOrNull()) {
+                        is Boolean -> first
+                        is Number -> first.toInt() != 0
+                        else -> p.args.firstOrNull { it is Boolean } as? Boolean
+                    }
+                    if (enabled != null) KeyboardOps.onNativeSendStateChanged(enabled)
+                }
             }))
         }
 

@@ -62,6 +62,19 @@
             android:exported="true"
             android:grantUriPermissions="true" />
 
+        <service
+            android:name=".AssistAccessibilityService"
+            android:exported="false"
+            android:label="@string/assist_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/assist_accessibility_service" />
+        </service>
+
         <!-- 只切换桌面入口；SettingsActivity 保留模块管理器的设置入口。 -->
         <activity-alias
             android:name=".ui.LauncherAlias"

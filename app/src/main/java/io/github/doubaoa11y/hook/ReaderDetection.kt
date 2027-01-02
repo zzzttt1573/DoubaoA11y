@@ -30,6 +30,7 @@ object ReaderDetection {
 
     // 自动化工具、跳广告、输入法及其他已知辅助服务。
     private val notReaderPrefixes = listOf(
+        "io.github.doubaoa11y",
         "hello.litiaotiao.", "li.songe.gkd", "com.arlosoft.macrodroid", "org.autojs.", "com.stardust.",
         "com.zdanjian.", "com.x7890.", "me.zhanghai.", "bin.mt.",
         "com.miui.", "com.xiaomi.", "com.mipay.", "com.milink.", "com.android.settings", "com.android.systemui",

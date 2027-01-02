@@ -39,6 +39,8 @@ class SettingsActivity : Activity() {
         const val EXTRA_PAGE = "page"
         const val HOME = "home"
         const val INPUT = "input"
+        const val SUPER_FEATURES = "super_features"
+        const val SUPER_SEND = "super_send"
         const val CANDIDATE = "candidate"
         const val STATE = "state"
         const val SOUND = "sound"
@@ -147,7 +149,7 @@ class SettingsActivity : Activity() {
         resumed = true
         AppStorage.onResume(this)
         PatchWizardPage.onResume(this)
-        if (pausedOnce && page in setOf(CANDIDATE, WORDS, STATE, SOUND, BACKUP)) {
+        if (pausedOnce && page in setOf(CANDIDATE, WORDS, STATE, SOUND, BACKUP, SUPER_FEATURES)) {
             build()
         }
         // 使用须知还没同意时先不查状态，免得读屏读状态盖过须知
@@ -180,6 +182,8 @@ class SettingsActivity : Activity() {
 
     fun titleOf(p: String) = when (p) {
         INPUT -> "输入方式"
+        SUPER_FEATURES -> "超级功能"
+        SUPER_SEND -> "超级发送"
         CANDIDATE -> "候选与朗读"
         STATE -> "提示与震动"
         SOUND -> "自定义音效"
@@ -256,6 +260,8 @@ class SettingsActivity : Activity() {
             }
             SOUND -> SoundPage.manage(this, root)
             SOUND_IMPORT -> SoundPage.fillImportList(this, root)
+            SUPER_FEATURES -> SuperSendPage.fillHub(this, root)
+            SUPER_SEND -> SuperSendPage.fill(this, root)
             GESTURE -> GesturePage.fill(this, root)
             GESTURE_SINGLE -> GesturePage.fillSingle(this, root)
             GESTURE_DOUBLE -> GesturePage.fillDouble(this, root)
@@ -298,7 +304,7 @@ class SettingsActivity : Activity() {
         root.addView(progress)
         root.addView(button("检查更新") { Updater.check(this, progress) })
         root.addView(heading("设置"))
-        for (p in listOf(INPUT, GESTURE, CANDIDATE, STATE, BACKUP, SPONSOR, ADVANCED)) root.addView(entry(p))
+        for (p in listOf(INPUT, GESTURE, SUPER_FEATURES, CANDIDATE, STATE, BACKUP, SPONSOR, ADVANCED)) root.addView(entry(p))
 
         root.addView(heading("关于"))
         root.addView(info("作者：$AUTHOR"))
@@ -723,7 +729,7 @@ class SettingsActivity : Activity() {
     }
 
     /** 进入另一页的按钮 */
-    private fun entry(p: String) = button(titleOf(p)) {
+    fun entry(p: String) = button(titleOf(p)) {
         startActivity(Intent(this, SettingsActivity::class.java).putExtra(EXTRA_PAGE, p))
     }
 
@@ -749,7 +755,7 @@ class SettingsActivity : Activity() {
         setPadding(0, 0, 0, pad / 2)
     }
 
-    private fun info(t: String) = TextView(this).apply {
+    fun info(t: String) = TextView(this).apply {
         text = t
         isFocusable = true
         setPadding(0, pad / 4, 0, pad / 4)

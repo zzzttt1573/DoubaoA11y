@@ -17,6 +17,8 @@ internal object VoiceZoneReader {
     data class Reading(
         val zone: String,
         val centerText: String,
+        val isLeft: Boolean,
+        val isRight: Boolean,
         val debugInfo: () -> String
     )
 
@@ -60,6 +62,13 @@ internal object VoiceZoneReader {
 
     @JvmStatic
     fun isCancelZone(zone: String): Boolean = zone.contains("撤回") || zone.contains("取消")
+
+    @JvmStatic
+    fun isCommitOnlyZone(zone: String): Boolean = zone.contains("仅上屏")
+
+    @JvmStatic
+    fun isSendZone(zone: String, isRight: Boolean = false): Boolean =
+        !isCancelZone(zone) && !isCommitOnlyZone(zone) && (isRight || zone.contains("发送"))
 
     @JvmStatic
     fun resolveZone(
@@ -124,7 +133,7 @@ internal object VoiceZoneReader {
             ?: readHostTip(asr)
         val rightLabel = btnTexts?.second?.takeIf { it.isNotEmpty() } ?: resRight
         val zone = resolveZone(left, right, centerText, leftLabel, rightLabel)
-        return Reading(zone, centerText) {
+        return Reading(zone, centerText, left, right) {
             val dbg = btn?.let { dumpBoolFields(it) }.orEmpty()
             val txtDbg = btn?.let { dumpStringFields(it) }.orEmpty()
             "语音区域：$zone（中=$centerText${if (dbg.isNotEmpty()) "，$dbg" else ""}${if (txtDbg.isNotEmpty()) "，$txtDbg" else ""}）"

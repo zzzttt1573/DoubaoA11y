@@ -68,6 +68,7 @@ object Names {
         "btn_a11y_delete_right" to "向后删除",
         "btn_a11y_read_editor" to "朗读编辑框",
         "btn_a11y_paste" to "粘贴",
+        "btn_a11y_super_send" to "超级发送",
         "btn_hide" to "收起键盘",
         "btn_logo" to "菜单",
         "btn_switch_window" to "切换窗口",

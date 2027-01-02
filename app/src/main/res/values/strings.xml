@@ -2,4 +2,6 @@
 <resources>
     <string name="app_name">豆包输入法无障碍</string>
     <string name="xposed_description">让读屏用户能使用豆包输入法</string>
+    <string name="assist_service_label">豆包输入法无障碍辅助</string>
+    <string name="assist_service_description">仅在触发超级发送等辅助操作时按需查找并点击输入框附近的发送按钮，不监听日常打字，也不干扰任何读屏软件。</string>
 </resources>

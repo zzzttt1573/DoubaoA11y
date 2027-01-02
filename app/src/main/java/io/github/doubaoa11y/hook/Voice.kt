@@ -77,8 +77,23 @@ object Voice {
 
     /** 输入连接的每个动作都先问这里；返回 true 表示拦下不执行 */
     fun intercept(name: String, ic: InputConnection, args: Array<Any?>): Boolean {
+        val now = SystemClock.uptimeMillis()
+        // 语音右上滑“松手换行”被接管为超级发送时，拦下豆包紧跟着塞入的尾随换行/回车
+        if (!flushing && now < suppressNewlineUntil) {
+            if (name == "commitText" && (args.firstOrNull()?.toString() == "\n" || args.firstOrNull()?.toString() == "\r\n")) {
+                L.i("语音超级发送：拦下尾随换行 commitText")
+                return true
+            }
+            if (name == "sendKeyEvent") {
+                val ev = args.firstOrNull() as? android.view.KeyEvent
+                if (ev != null && (ev.keyCode == android.view.KeyEvent.KEYCODE_ENTER || ev.keyCode == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+                    L.i("语音超级发送：拦下尾随回车 sendKeyEvent")
+                    return true
+                }
+            }
+        }
         // 刚撤回：豆包晚到的中间结果也不写
-        if (!flushing && SystemClock.uptimeMillis() < dropUntil &&
+        if (!flushing && now < dropUntil &&
             (name == "setComposingText" || name == "setComposingRegion" || name == "setSelection")) {
             L.i("撤回后拦下 $name")
             return true
@@ -173,6 +188,7 @@ object Voice {
         confirmedWritten = ""
         expectedFinalCommit = null
         sentDirectly = false
+        clearVoiceSendState()
         cancelFinalSpeech()
         spoken = true
         dropUntil = if (buffering) SystemClock.uptimeMillis() + 1500 else 0L
@@ -183,9 +199,29 @@ object Voice {
     fun onInputEnd() {
         dropUntil = 0L
         if (buffering) { flush("收起"); end("收起") }
+        if (voiceSendPending && nativeSendAttempted && !recording && confirmedWritten.isNotBlank()) {
+            ServiceHooks.suppressHideSpeechOnce(1500L)
+            voiceSendPending = false
+            main.removeCallbacksAndMessages(voiceSendToken)
+            sentDirectly = true
+            speakFinal("说完即发收起", echoToken)
+        }
+        if (KeyboardOps.isAssistSendInFlight()) {
+            // 语音触发的超级发送正在回传结果：保留 echoToken，避免“已发送：xxx”在键盘瞬间收起时被吞
+            expectedFinalCommit = null
+            confirmedWritten = ""
+            sentDirectly = false
+            sendRequested = null
+            nativeSendAttempted = false
+            voiceSendPending = false
+            main.removeCallbacksAndMessages(voiceSendToken)
+            sessionUntil = 0L
+            return
+        }
         expectedFinalCommit = null
         confirmedWritten = ""
         sentDirectly = false
+        clearVoiceSendState()
         cancelFinalSpeech()
         sessionUntil = 0L
         TypingEcho.reset()
@@ -198,6 +234,7 @@ object Voice {
         expectedFinalCommit = null
         confirmedWritten = ""
         sentDirectly = false
+        clearVoiceSendState()
         sessionUntil = 0L
     }
 
@@ -207,6 +244,107 @@ object Voice {
     private var lastSpokenText = ""
     @Volatile
     private var lastSpokenAt = 0L
+    @Volatile
+    private var sendRequested: Boolean? = null
+    @Volatile
+    private var nativeSendAttempted = false
+    @Volatile
+    private var voiceSendPending = false
+    @Volatile
+    private var suppressNewlineUntil = 0L
+    private val voiceSendToken = Any()
+
+    /** 记录空格长按松手时是否明确要求发送（true=松手发送，false=松手仅上屏）。 */
+    fun markSendRequested(send: Boolean, suppressNewline: Boolean = false) {
+        sendRequested = send
+        if (send && suppressNewline && Config.b("superSendFallback")) {
+            suppressNewlineUntil = SystemClock.uptimeMillis() + 1200L
+        } else if (!send) {
+            suppressNewlineUntil = 0L
+        }
+    }
+
+    private fun clearVoiceSendState() {
+        sendRequested = null
+        nativeSendAttempted = false
+        voiceSendPending = false
+        suppressNewlineUntil = 0L
+        main.removeCallbacksAndMessages(voiceSendToken)
+    }
+
+    private fun expectsVoiceSend(): Boolean = when (sendRequested) {
+        true -> true
+        false -> false
+        null -> ToolbarInject.isVoiceSendEnabled() == true
+    }
+
+    private fun scheduleVoiceSendCheck(text: String, generation: Long, delayMs: Long) {
+        voiceSendPending = true
+        main.removeCallbacksAndMessages(voiceSendToken)
+        main.postAtTime({
+            try {
+                checkVoiceSuperSend(text, generation)
+            } catch (t: Throwable) {
+                L.hookError("Voice.checkVoiceSuperSend", t)
+            }
+        }, voiceSendToken, SystemClock.uptimeMillis() + delayMs)
+    }
+
+    private fun checkVoiceSuperSend(text: String, generation: Long) {
+        if (generation == 0L || generation != echoToken || recording || spoken) {
+            voiceSendPending = false
+            return
+        }
+        voiceSendPending = false
+        val ic = try { ViewA11yHooks.service?.currentInputConnection } catch (_: Throwable) { null }
+        // 若豆包自身已尝试原生发送且编辑框已清空或已跳转，直接按原生发送成功收尾，不重复发送
+        if (nativeSendAttempted && (ic == null || !ServiceHooks.windowShown || KeyboardOps.draftEmpty(ic) == true)) {
+            sentDirectly = true
+            speakFinal("说完即发", generation)
+            return
+        }
+        // 原生发送未触发或未生效：交由超级发送完成发送（优先自带接口，不可用则模拟点击附近发送按钮）
+        val dispatched = KeyboardOps.superSendFromVoice(
+            spokenText = text,
+            skipExplicit = nativeSendAttempted,
+        ) { ok, resultMsg ->
+            finishVoiceSuperSend(generation, text, ok, resultMsg)
+        }
+        if (!dispatched) {
+            speakFinal("超级发送未启动", generation)
+        }
+    }
+
+    private fun finishVoiceSuperSend(generation: Long, text: String, ok: Boolean, resultMsg: String) {
+        val accepted = synchronized(echoGate) {
+            if (spoken || generation != echoToken) false
+            else if (!echoGate.accept(generation)) false
+            else {
+                spoken = true
+                sentDirectly = false
+                sessionUntil = 0L
+                main.removeCallbacksAndMessages(token)
+                true
+            }
+        }
+        if (!accepted) return
+        lastSpokenText = text
+        lastSpokenAt = SystemClock.uptimeMillis()
+        if (ok) {
+            if (Config.b("speakVoiceCommit") && InputPrivacy.mayRead() && !InputPrivacy.isCurrentPassword()) {
+                L.i("语音识别结果（超级发送成功）")
+                TypingEcho.voiceResult(resultMsg)
+            }
+        } else {
+            Speaker.unmute()
+            Sound.play("boundary")
+            if (Config.b("speakVoiceCommit") && InputPrivacy.mayRead() && !InputPrivacy.isCurrentPassword()) {
+                TypingEcho.voiceResult("$text，$resultMsg")
+            } else {
+                Speaker.speak(resultMsg)
+            }
+        }
+    }
 
     /** 语音会话收尾期间触发了直接发送（如“说完即发”），立即播报“已发送：xxx”。 */
     fun onEditorAction(actionId: Int) {
@@ -221,6 +359,12 @@ object Voice {
             actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE ||
             actionId > 0
         if (!isSendLike) return
+        nativeSendAttempted = true
+        if (voiceSendPending && !recording) {
+            // 原生动作刚派发：延后 260ms 核验草稿是否真正清空，未生效时自动降级超级发送模拟点击
+            scheduleVoiceSendCheck(text, echoToken, 260L)
+            return
+        }
         sentDirectly = true
         if (!recording) {
             if (!spoken) {
@@ -242,8 +386,13 @@ object Voice {
         confirmedWritten = text
         if (!recording) {
             if (!commit) expectedFinalCommit = text
-            // 0ms 即时播报：与读屏同步开口，避免滞后 150ms 导致重读两遍
-            speakFinal("确认写入", echoToken)
+            if (expectsVoiceSend() && Config.b("superSendFallback")) {
+                // 给豆包原生发送留 300ms 窗口，避免与原生动作撞车或先念正文再念“已发送”
+                scheduleVoiceSendCheck(text.trim(), echoToken, 300L)
+            } else {
+                // 0ms 即时播报：与读屏同步开口，避免滞后 150ms 导致重读两遍
+                speakFinal("确认写入", echoToken)
+            }
         }
         return true
     }
@@ -268,6 +417,7 @@ object Voice {
         confirmedWritten = ""
         expectedFinalCommit = null
         sentDirectly = false
+        clearVoiceSendState()
         dropUntil = 0L
         // 上一次（比如撤回输入）留下的“说完 3 秒写入”定时器要清掉，不然会在这次说话中途触发，提前结束
         main.removeCallbacksAndMessages(flushToken)
@@ -328,7 +478,7 @@ object Voice {
 
     private fun onFinish() {
         val generation = echoToken
-        if (!inSession() || recording) return
+        if (!inSession() || recording || voiceSendPending) return
         speakFinal("结束组字", generation)
     }
 

@@ -1421,6 +1421,10 @@ object VirtualKeys {
         }
         L.i("${if (action == MotionEvent.ACTION_UP) "松开" else "取消"}「${holdLabel(k)}」，按住 ${SystemClock.uptimeMillis() - holdDownTime} 毫秒${if (wasVoice) "，区域=$voiceZone" else ""}")
         val cancelVoice = wasVoice && action == MotionEvent.ACTION_UP && isVoiceCancelZone(voiceZone)
+        val sendVoice = wasVoice && action == MotionEvent.ACTION_UP && VoiceZoneReader.isSendZone(voiceZone, voiceZoneIsRight)
+        val commitOnlyVoice = wasVoice && action == MotionEvent.ACTION_UP && VoiceZoneReader.isCommitOnlyZone(voiceZone)
+        if (sendVoice) Voice.markSendRequested(true, suppressNewline = !voiceZone.contains("发送"))
+        else if (commitOnlyVoice) Voice.markSendRequested(false)
         // 按住删除连续删完松手：多选里这一串删除已经把选中的文本删掉了，退出选择态
         if (!wasVoice && k?.mainName() == "删除" && action == MotionEvent.ACTION_UP) {
             EditActions.onKeyDelete()
@@ -1452,14 +1456,22 @@ object VirtualKeys {
 
     private fun isVoiceCancelZone(zone: String): Boolean = VoiceZoneReader.isCancelZone(zone)
 
+    private var voiceZoneIsRight = false
+
     /** 语音长按界面：手指滑进左右两个区域时朗读（底层反射与多版本字段映射委托给 VoiceZoneReader） */
     private fun checkVoiceZone(kb: View) {
         val reading = VoiceZoneReader.read(kb) ?: return
         val zone = reading.zone
+        val spokenZone = if (reading.isRight &&
+            !VoiceZoneReader.isCommitOnlyZone(zone) &&
+            !zone.contains("发送") &&
+            Config.b("superSendFallback")
+        ) "松手超级发送" else zone
+        voiceZoneIsRight = reading.isRight
         if (zone != voiceZone) {
             val first = voiceZone.isEmpty()
             voiceZone = zone
-            if (!first && Config.b("voiceZoneHint")) Speaker.speak(zone)
+            if (!first && Config.b("voiceZoneHint")) Speaker.speak(spokenZone)
             L.i(reading.debugInfo)
         }
     }
@@ -1473,6 +1485,9 @@ object VirtualKeys {
         KeyboardOps.cancelPendingSend()
         finishPendingPair()
         KeyboardOps.cancelOrganizeWatch()
+        if (k.mainName() == "发送" && !Candidates.hasVisibleCandidates()) {
+            KeyboardOps.watchExternalSend()
+        }
         val name = k.mainName()
         if (name == "删除") Candidates.exitSingleMode()
         if (name == "删除" && MicrosoftShuangpin.hasPendingZeroO()) {
@@ -1688,6 +1703,7 @@ object VirtualKeys {
                 if (n == "空格") {
                     KeyboardViewHooks.observeNativeSpace(t?.kb ?: javaSpace)
                     voiceZone = ""
+                    voiceZoneIsRight = false
                 }
                 // 删除交给豆包原生处理时，多选也该跟着退出：等原生删完再核对选区
                 if (n == "删除") { Candidates.exitSingleMode(); MicrosoftShuangpin.noteHostDelete(); EditActions.onKeyDelete() }
@@ -1719,11 +1735,20 @@ object VirtualKeys {
             MotionEvent.ACTION_MOVE -> checkVoiceZone(kb)
             MotionEvent.ACTION_UP -> {
                 checkVoiceZone(kb)
-                if (isVoiceCancelZone(voiceZone)) Voice.discard()
+                when {
+                    isVoiceCancelZone(voiceZone) -> Voice.discard()
+                    VoiceZoneReader.isSendZone(voiceZone, voiceZoneIsRight) ->
+                        Voice.markSendRequested(true, suppressNewline = !voiceZone.contains("发送"))
+                    VoiceZoneReader.isCommitOnlyZone(voiceZone) -> Voice.markSendRequested(false)
+                }
                 lastKeyTap = SystemClock.uptimeMillis()
                 voiceZone = ""
+                voiceZoneIsRight = false
             }
-            MotionEvent.ACTION_CANCEL -> voiceZone = ""
+            MotionEvent.ACTION_CANCEL -> {
+                voiceZone = ""
+                voiceZoneIsRight = false
+            }
         }
     }
 

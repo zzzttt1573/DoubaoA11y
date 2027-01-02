@@ -78,8 +78,12 @@ object ServiceHooks {
                 PhraseNav.onKeyboardShown()
                 val identity = "${ei?.packageName}/${ei?.fieldId}/${ei?.inputType}"
                 val ic = ViewA11yHooks.service?.currentInputConnection
-                if (editorConnection !== ic || editorIdentity != identity || p.args[1] != true) {
+                val sameEditor = editorIdentity == identity
+                val restarting = p.args[1] == true
+                if (editorConnection !== ic || !sameEditor || !restarting) {
                     editorConnection = ic
+                    if (!sameEditor) KeyboardOps.onNativeSendStateChanged(null)
+                    KeyboardOps.onStartInputView(sameEditor = sameEditor, restarting = restarting)
                     KeyboardOps.cancelOrganizeWatch()
                     Voice.onInputEnd()
                     UndoHistory.clear("换输入框")
@@ -219,6 +223,7 @@ object ServiceHooks {
         guarded("UndoHistory.clear") { UndoHistory.clear("收起键盘:$why") }
         guarded("ClipboardNav.onKeyboardHidden") { ClipboardNav.onKeyboardHidden() }
         guarded("PhraseNav.onKeyboardHidden") { PhraseNav.onKeyboardHidden() }
+        guarded("KeyboardOps.onWindowHidden") { KeyboardOps.onWindowHidden() }
         if (android.os.SystemClock.uptimeMillis() >= skipStopSpeechOnNextHideUntil) {
             guarded("Speaker.stop") { Speaker.stop() }
         } else {

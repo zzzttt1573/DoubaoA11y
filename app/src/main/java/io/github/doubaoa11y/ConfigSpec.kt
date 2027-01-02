@@ -117,7 +117,7 @@ object ConfigSpec {
     const val SETTINGS_PREFS = "settings"
 
     /** 设置页里的分组；FIXED 不显示，永远用默认值 */
-    enum class Group { MAIN, LOG, INPUT, KEY_CHANGES, HOLD, FAST, CANDIDATE, STATE, VIBRATE, GESTURE, INTERNAL, DEBUG, FIXED }
+    enum class Group { MAIN, LOG, INPUT, SUPER_SEND, KEY_CHANGES, HOLD, FAST, CANDIDATE, STATE, VIBRATE, GESTURE, INTERNAL, DEBUG, FIXED }
 
     const val SHUANGPIN_MS = 0
     const val SHUANGPIN_SOGOU = 1
@@ -139,6 +139,7 @@ object ConfigSpec {
         "deleteRightToolbar",
         "readEditorToolbar",
         "pasteToolbar",
+        "superSendToolbar",
     )
 
     val items = listOf(
@@ -149,6 +150,9 @@ object ConfigSpec {
         Item("deleteRightToolbar", "工具栏显示向后删除", false, Group.INTERNAL),
         Item("readEditorToolbar", "工具栏显示朗读编辑框", false, Group.INTERNAL),
         Item("pasteToolbar", "工具栏显示粘贴", false, Group.INTERNAL),
+        Item("superSendToolbar", "工具栏显示超级发送", false, Group.INTERNAL),
+        Item("superSendFallback", "启用超级发送", true, Group.SUPER_SEND,
+            "提示：开启后，输入法将会通过模拟点击相关按钮进行消息发送。\n可触发超级发送的方式：\n1. 工具栏添加超级发送按钮\n2. 按住空格语音输入之后右上滑发送\n3. 上半屏手势中的发送手势"),
         Item("soundA11yStream", "音效使用无障碍音量通道", true, Group.STATE),
         Item("soundOn", "启用音效", true, Group.STATE),
         // 首页的总开关：关掉后模块什么都不做，豆包和没装模块一样
@@ -811,6 +815,8 @@ object ConfigSpec {
         StrItem(EDIT_OPTIONS_KEY, "编辑菜单", "", Group.GESTURE),
         // 按句移动的标点（自定义），逗号或换行分开；空 = 用默认（。，；？！.!? 和换行）
         StrItem("sentenceSymbols", "按句移动光标", "", Group.GESTURE),
+        // 超级发送自定义提示词（换行分隔；空 = 用默认）
+        StrItem("superSendWords", "超级发送提示词", "", Group.SUPER_SEND),
     ) + intItems.filter { it.key.startsWith("sfx") }.map {
         val defaultId = if (it.key == "sfxScroll") "builtin.key" else ""
         StrItem(it.key + "Id", it.label, defaultId, Group.INTERNAL)

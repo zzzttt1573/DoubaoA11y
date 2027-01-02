@@ -7,6 +7,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.ExtractedTextRequest
+import io.github.doubaoa11y.AssistAccessibilityService
 import io.github.doubaoa11y.ConfigSpec
 
 /**
@@ -208,7 +209,107 @@ object KeyboardOps {
 
     private var pendingSend: Any? = null
 
-    fun cancelPendingSend() { pendingSend = null }
+    @Volatile
+    private var assistSendInFlight = false
+    @Volatile
+    private var nativeSendDispatched = false
+    @Volatile
+    private var pendingSendIsNav = false
+    @Volatile
+    private var nativeSendEnabled: Boolean? = null
+    @Volatile
+    private var pendingRestartHandler: ((Boolean, Boolean) -> Unit)? = null
+
+    fun onNativeSendStateChanged(enabled: Boolean?) {
+        nativeSendEnabled = enabled
+    }
+
+    fun cancelPendingSend() {
+        pendingSend = null
+        assistSendInFlight = false
+        nativeSendDispatched = false
+        pendingSendIsNav = false
+        pendingRestartHandler = null
+    }
+
+    fun isAssistSendInFlight(): Boolean = assistSendInFlight && pendingSend != null
+
+    /**
+     * 响应 onStartInputView：
+     * QQ/拼多多/微信等聊天软件在原生发送成功后 100ms 内会立即 restartInput(restarting=true) 清空输入框并换新 InputConnection，
+     * 绝不能此时直接取消待核验的发送任务，而应立刻核验草稿清空并播报“已发送：xxx”。
+     */
+    fun onStartInputView(sameEditor: Boolean, restarting: Boolean) {
+        if (pendingSend == null) return
+        if (assistSendInFlight) return
+        val handler = pendingRestartHandler
+        if (nativeSendDispatched && handler != null) {
+            handler(sameEditor, restarting)
+            return
+        }
+        if (!sameEditor || !restarting) {
+            cancelPendingSend()
+        }
+    }
+
+    /** 窗口收起时协调未完成的发送任务：辅助点击或原生发送刚派发导致的收起保留播报机会，普通手动收起则取消轮询。 */
+    fun onWindowHidden() {
+        if (pendingSend == null) return
+        if (assistSendInFlight) {
+            ServiceHooks.suppressHideSpeechOnce(1500L)
+            return
+        }
+        if (nativeSendDispatched) {
+            ServiceHooks.suppressHideSpeechOnce(1500L)
+            return
+        }
+        if (!pendingSendIsNav) {
+            cancelPendingSend()
+        }
+    }
+
+    /** 监听键盘原生「发送」按键：点击后若编辑框清空或同框重启则补报“已发送：xxx”，未发送成功不报失败干扰原逻辑。 */
+    fun watchExternalSend() {
+        if (pendingSend != null) return
+        val c = ic() ?: return
+        val preview = readDraftForSpeech(c)
+        if (draftEmpty(c) == true) return
+        val token = Any()
+        pendingSend = token
+        assistSendInFlight = false
+        nativeSendDispatched = true
+        pendingSendIsNav = false
+
+        fun finishSpoken() {
+            if (pendingSend !== token) return
+            cancelPendingSend()
+            val spoken = if (preview.isNotEmpty()) "已发送：$preview" else "已发送"
+            Speaker.speak(spoken)
+        }
+
+        fun check(attempt: Int) {
+            if (pendingSend !== token) return
+            val curIc = ic()
+            if (curIc == null || draftEmpty(curIc) == true) {
+                finishSpoken()
+            } else if (attempt < 3) {
+                main.postDelayed({ check(attempt + 1) }, 160L)
+            } else {
+                cancelPendingSend()
+            }
+        }
+
+        pendingRestartHandler = { sameEditor, restarting ->
+            if (pendingSend === token) {
+                if (sameEditor && restarting) {
+                    main.post { check(3) }
+                } else {
+                    cancelPendingSend()
+                }
+            }
+        }
+        main.postDelayed({ check(1) }, 150L)
+    }
 
     /** 调用豆包原生工具栏发送入口（兼容回车键非发送的聊天框，如 QQ）；实际是否发送成功由后续草稿核验决定。 */
     private fun dispatchHostSend(): Boolean {
@@ -224,7 +325,7 @@ object KeyboardOps {
     }
 
     /** 仅检查光标两侧是否有字。两侧都空时还要排除“全文被选中”。 */
-    private fun draftEmpty(c: InputConnection): Boolean? {
+    internal fun draftEmpty(c: InputConnection): Boolean? {
         if (!InputPrivacy.mayRead() || InputPrivacy.isCurrentPassword()) return null
         val before = c.getTextBeforeCursor(1, 0) ?: return null
         if (before.isNotEmpty()) return false
@@ -233,81 +334,303 @@ object KeyboardOps {
         return Candidates.editorSelectionEmpty ?: true
     }
 
-    /** 发送动作：兼容聊天框发送与搜索/前往；不误触发“完成”收起键盘，不在不支持发送的框打出换行，失败报“发送失败”且不收起键盘。 */
-    private fun send(hideAfter: Boolean): Boolean {
+    /** 发送前有界读取编辑框文本用于“已发送：xxx”播报（严守密码框隐私保护，避免全文大拷贝）。 */
+    private fun readDraftForSpeech(c: InputConnection): String {
+        if (!InputPrivacy.mayRead() || InputPrivacy.isCurrentPassword()) return ""
+        val extracted = try {
+            val req = ExtractedTextRequest().apply {
+                hintMaxChars = 500
+                hintMaxLines = 20
+            }
+            c.getExtractedText(req, 0)?.text?.toString()
+        } catch (_: Throwable) {
+            null
+        }
+        val raw = if (!extracted.isNullOrBlank()) {
+            extracted
+        } else {
+            val before = runCatching { c.getTextBeforeCursor(200, 0)?.toString().orEmpty() }.getOrDefault("")
+            val after = runCatching { c.getTextAfterCursor(200, 0)?.toString().orEmpty() }.getOrDefault("")
+            before + after
+        }
+        val normalized = raw.trim()
+        return if (normalized.length > 300) normalized.take(300) else normalized
+    }
+
+    /** 供语音输入收尾自动发送调用：复用超级发送全链路，并直接播报“已发送：xxx”。 */
+    fun superSendFromVoice(
+        spokenText: String,
+        skipExplicit: Boolean = false,
+        onComplete: ((Boolean, String) -> Unit)? = null,
+    ): Boolean = superSend(
+        hideAfter = false,
+        fromToolbar = true,
+        presetText = spokenText,
+        skipExplicit = skipExplicit,
+        retryNotFoundOnce = true,
+        onComplete = onComplete,
+    )
+
+    /**
+     * 超级发送动作（供工具栏按钮、手势“执行发送 / 发送并收起键盘”及语音说完后发送共用）：
+     * 1. 先判断编辑框是否自带发送接口（EditorInfo 显式发送/搜索/前往动作，或豆包 onSendStateChanged 确认原生发送可用），
+     *    可用时优先走自带原生接口并核验；
+     * 2. 编辑框无发送接口或原生接口未生效时，再通过 AssistAccessibilityService 按提示词模拟点击附近发送/评论/搜索按钮；
+     * 3. 无论走原生接口还是辅助点击，发送成功统一播报“已发送：xxx”（空框或密码框播报“已发送”）。
+     */
+    fun superSend(
+        hideAfter: Boolean,
+        fromToolbar: Boolean = false,
+        presetText: String = "",
+        skipExplicit: Boolean = false,
+        retryNotFoundOnce: Boolean = false,
+        onComplete: ((Boolean, String) -> Unit)? = null,
+    ): Boolean {
         if (pendingSend != null) return true
-        val initialIc = ic() ?: return false
+        val initialIc = ic()
+        if (initialIc == null) {
+            if (onComplete != null) {
+                onComplete(false, "当前无法发送")
+            } else if (fromToolbar) {
+                Speaker.unmute()
+                Sound.play("boundary")
+                Speaker.speak("当前无法发送")
+            }
+            return false
+        }
+        val sessionGen = ServiceHooks.generation
         val token = Any()
         pendingSend = token
-        fun failure() {
+        assistSendInFlight = false
+        nativeSendDispatched = false
+        pendingSendIsNav = false
+        pendingRestartHandler = null
+        var sentPreview = presetText.trim()
+
+        fun spokenSent(): String = if (sentPreview.isNotEmpty()) "已发送：$sentPreview" else "已发送"
+
+        fun failure(msg: String = "发送失败") {
+            if (pendingSend !== token) return
             cancelPendingSend()
+            if (onComplete != null) {
+                onComplete(false, msg)
+                return
+            }
             Speaker.unmute()
             Sound.play("boundary")
-            Speaker.speak("发送失败")
+            Speaker.speak(msg)
         }
-        fun success() {
+
+        fun success(suppressHide: Boolean = false) {
+            if (pendingSend !== token) return
             cancelPendingSend()
-            if (hideAfter && FullscreenMode.active) {
-                ServiceHooks.suppressHideSpeechOnce()
+            val shouldHide = hideAfter && ServiceHooks.windowShown
+            if (shouldHide || suppressHide) {
+                ServiceHooks.suppressHideSpeechOnce(1500L)
+            }
+            if (shouldHide) {
                 hide(announce = false)
             }
             Sound.play("gesture")
-            if (Config.b("fsSpeakAction")) {
-                Speaker.speak("已发送")
+            val spoken = spokenSent()
+            if (onComplete != null) {
+                onComplete(true, spoken)
+            } else if (fromToolbar || Config.b("fsSpeakAction")) {
+                Speaker.speak(spoken)
             }
         }
-        var isNavAction = false
-        fun verify(attempt: Int) {
+
+        lateinit var triggerAssistFallback: (Boolean, Boolean) -> Unit
+        var wasEmptyBeforeSend = false
+
+        fun verify(attempt: Int, allowAssistFallback: Boolean, isNav: Boolean, failMsg: String) {
             if (pendingSend !== token) return
             try {
                 val curIc = ic()
                 val curInfo = service()?.currentInputEditorInfo
-                // 搜索/前往动作触发页面跳转导致失去输入框，视为成功
-                if (isNavAction && (curIc == null || curInfo == null || curInfo.inputType == 0 || !FullscreenMode.active)) {
-                    success()
+                val sessionAlive = ServiceHooks.windowShown && ServiceHooks.generation == sessionGen
+                // 搜索/前往动作触发页面跳转，或原生发送后立即收起键盘，均视为成功
+                if ((isNav || (!wasEmptyBeforeSend && nativeSendDispatched)) &&
+                    (curIc == null || curInfo == null || curInfo.inputType == 0 || !sessionAlive)
+                ) {
+                    success(suppressHide = true)
                     return
                 }
-                if (curIc != null && draftEmpty(curIc) == true) {
+                if (!wasEmptyBeforeSend && curIc != null && draftEmpty(curIc) == true) {
                     success()
-                } else if (curIc != null && FullscreenMode.active && attempt < 3) {
-                    main.postDelayed({ verify(attempt + 1) }, 220L)
+                } else if (curIc != null && sessionAlive && attempt < 3) {
+                    main.postDelayed({ verify(attempt + 1, allowAssistFallback, isNav, failMsg) }, 200L)
+                } else if (allowAssistFallback && Config.b("superSendFallback") && sessionAlive) {
+                    nativeSendDispatched = false
+                    pendingRestartHandler = null
+                    triggerAssistFallback(false, retryNotFoundOnce)
                 } else {
-                    failure()
+                    failure(failMsg)
                 }
-            } catch (t: Throwable) { L.hookError("KeyboardOps.verifySend", t); failure() }
+            } catch (t: Throwable) {
+                L.hookError("KeyboardOps.verifySend", t)
+                failure(failMsg)
+            }
         }
+
+        fun installNativeRestartHandler(isNav: Boolean) {
+            pendingRestartHandler = { sameEditor, restarting ->
+                if (pendingSend === token && nativeSendDispatched) {
+                    if (sameEditor && restarting) {
+                        // 同输入框 restartInput：多数聊天软件发完消息后立刻重启清空输入框，立即核验并播报“已发送：xxx”
+                        main.post {
+                            if (pendingSend !== token) return@post
+                            val curIc = ic()
+                            if (!wasEmptyBeforeSend && (curIc == null || draftEmpty(curIc) == true)) {
+                                success()
+                            }
+                        }
+                    } else if (!sameEditor && isNav) {
+                        success(suppressHide = true)
+                    } else if (!sameEditor) {
+                        cancelPendingSend()
+                    }
+                }
+            }
+        }
+
+        fun dispatchLegacyHost(allowAssistFallback: Boolean = false, failMsg: String = "发送失败") {
+            if (pendingSend !== token) return
+            pendingSendIsNav = false
+            nativeSendDispatched = true
+            installNativeRestartHandler(isNav = false)
+            if (dispatchHostSend()) {
+                main.postDelayed({ verify(1, allowAssistFallback = allowAssistFallback, isNav = false, failMsg = failMsg) }, 150L)
+            } else if (allowAssistFallback && Config.b("superSendFallback")) {
+                nativeSendDispatched = false
+                pendingRestartHandler = null
+                triggerAssistFallback(false, retryNotFoundOnce)
+            } else {
+                failure(failMsg)
+            }
+        }
+
+        triggerAssistFallback = { allowLegacyRetry, allowNotFoundRetry ->
+            val ctx = ServiceHooks.appContext ?: service()
+            if (ctx == null) {
+                if (allowLegacyRetry) dispatchLegacyHost() else failure()
+            } else {
+                assistSendInFlight = true
+                // 超时看门狗：防止极端情况下跨进程 IPC 阻塞导致 pendingSend 永久占位
+                main.postDelayed({
+                    if (pendingSend === token && assistSendInFlight) {
+                        assistSendInFlight = false
+                        failure("超级发送超时")
+                    }
+                }, 2500L)
+                SuperSendClient.requestSuperSend(
+                    ctx = ctx,
+                    wordsRaw = Config.s("superSendWords"),
+                ) { res ->
+                    assistSendInFlight = false
+                    if (pendingSend !== token) return@requestSuperSend
+                    L.i("超级发送辅助结果：status=${res.status}${if (res.diag.isNotEmpty()) " (${res.diag})" else ""}")
+                    when (res.status) {
+                        AssistAccessibilityService.STATUS_OK -> {
+                            success(suppressHide = true)
+                        }
+                        AssistAccessibilityService.STATUS_NOT_ENABLED -> {
+                            val hint = "发送失败，请先在超级功能里开启无障碍服务"
+                            if (allowLegacyRetry) dispatchLegacyHost(allowAssistFallback = false, failMsg = hint) else failure(hint)
+                        }
+                        AssistAccessibilityService.STATUS_NOT_CONNECTED -> {
+                            val hint = "辅助服务未连接，请在系统无障碍中重新开启"
+                            if (allowLegacyRetry) dispatchLegacyHost(allowAssistFallback = false, failMsg = hint) else failure(hint)
+                        }
+                        AssistAccessibilityService.STATUS_NOT_FOUND -> {
+                            if (allowNotFoundRetry && ServiceHooks.windowShown && ServiceHooks.generation == sessionGen) {
+                                // 语音刚上屏时部分 App 需短暂切出“发送”按钮（如“+”号变“发送”），延迟 250ms 补查一次
+                                main.postDelayed({
+                                    if (pendingSend === token) triggerAssistFallback(allowLegacyRetry, false)
+                                }, 250L)
+                            } else {
+                                // 辅助服务已就绪且确认未找到发送按钮：不再盲调 doToolbarSendAction，避免向多行框塞入多余换行
+                                failure("未找到可点击的发送按钮")
+                            }
+                        }
+                        else -> {
+                            if (allowLegacyRetry) dispatchLegacyHost(allowAssistFallback = false) else failure()
+                        }
+                    }
+                }
+            }
+        }
+
         main.post {
             if (pendingSend !== token) return@post
             try {
                 val curIc = ic()
                 val info = service()?.currentInputEditorInfo
-                if (curIc == null || curIc !== initialIc || !A11yState.recording || !FullscreenMode.active) {
+                if (curIc == null || curIc !== initialIc || !A11yState.recording || ServiceHooks.generation != sessionGen) {
                     cancelPendingSend()
                     return@post
                 }
-                if (info == null || Candidates.composing || Candidates.engineTyping() == true || draftEmpty(curIc) == true) {
+                if (Candidates.composing || Candidates.engineTyping() == true) {
+                    failure("请先上屏后再发送")
+                    return@post
+                }
+                if (sentPreview.isEmpty()) {
+                    sentPreview = readDraftForSpeech(curIc)
+                }
+                val isEmpty = draftEmpty(curIc) == true
+                wasEmptyBeforeSend = isEmpty
+                if (info == null) {
                     failure()
+                    return@post
+                }
+                if (isEmpty) {
+                    failure("编辑框为空")
                     return@post
                 }
                 val noEnterAction = (info.imeOptions and android.view.inputmethod.EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
                 val imeAction = info.imeOptions and android.view.inputmethod.EditorInfo.IME_MASK_ACTION
                 val explicitAction = when {
+                    skipExplicit -> null
                     info.actionId != 0 -> info.actionId
                     !noEnterAction && (imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_SEND ||
                         imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH ||
                         imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_GO) -> imeAction
                     else -> null
                 }
-                isNavAction = explicitAction == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH ||
+                val isNav = explicitAction == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH ||
                     explicitAction == android.view.inputmethod.EditorInfo.IME_ACTION_GO
-                // 不对明确带 NO_ENTER_ACTION 且豆包自身也不认发送的框强发 IME_ACTION_SEND，
-                // 否则 Android TextView 默认兜底会直接收起键盘却发不出消息（如淘宝客服框）。
-                val dispatched = when {
-                    explicitAction != null -> curIc.performEditorAction(explicitAction) || dispatchHostSend()
-                    else -> dispatchHostSend()
+                pendingSendIsNav = isNav
+
+                // 1. 优先判断编辑框自带的标准发送/搜索/前往接口
+                if (explicitAction != null) {
+                    nativeSendDispatched = true
+                    installNativeRestartHandler(isNav = isNav)
+                    if (curIc.performEditorAction(explicitAction)) {
+                        main.postDelayed({ verify(1, allowAssistFallback = true, isNav = isNav, failMsg = "发送失败") }, 150L)
+                    } else {
+                        nativeSendDispatched = false
+                        pendingRestartHandler = null
+                        if (nativeSendEnabled == true) {
+                            dispatchLegacyHost(allowAssistFallback = true)
+                        } else if (Config.b("superSendFallback")) {
+                            triggerAssistFallback(true, retryNotFoundOnce)
+                        } else {
+                            dispatchLegacyHost(allowAssistFallback = false)
+                        }
+                    }
+                } else if (nativeSendEnabled == true && !skipExplicit) {
+                    // 2. 豆包已确认当前编辑框支持原生发送（如 QQ 等聊天框）：先走原生发送，未生效再降级辅助点击
+                    dispatchLegacyHost(allowAssistFallback = true)
+                } else if (Config.b("superSendFallback")) {
+                    // 3. 编辑框未提供自带发送接口：直接走辅助服务模拟点击，失败再兜底尝试原生入口
+                    triggerAssistFallback(true, retryNotFoundOnce)
+                } else {
+                    dispatchLegacyHost(allowAssistFallback = false)
                 }
-                if (dispatched) main.postDelayed({ verify(1) }, 150L) else failure()
-            } catch (t: Throwable) { L.hookError("KeyboardOps.send", t); failure() }
+            } catch (t: Throwable) {
+                L.hookError("KeyboardOps.superSend", t)
+                failure()
+            }
         }
         return true
     }
@@ -664,8 +987,8 @@ object KeyboardOps {
         when (a) {
             ConfigSpec.ACT_COMMIT -> commit()
             ConfigSpec.ACT_CLEAR_CANDIDATE -> clearCandidate()
-            ConfigSpec.ACT_SEND -> send(hideAfter = false)
-            ConfigSpec.ACT_SEND_AND_HIDE -> send(hideAfter = true)
+            ConfigSpec.ACT_SEND -> superSend(hideAfter = false, fromToolbar = false)
+            ConfigSpec.ACT_SEND_AND_HIDE -> superSend(hideAfter = true, fromToolbar = false)
             ConfigSpec.ACT_SWITCH_SCREEN -> FullscreenMode.toggleScreenMode()
             ConfigSpec.ACT_HIDE -> hide()
             ConfigSpec.ACT_BACK -> back()
