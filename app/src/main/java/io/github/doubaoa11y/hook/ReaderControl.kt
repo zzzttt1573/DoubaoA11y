@@ -17,8 +17,14 @@ object ReaderControl {
     private val main = Handler(Looper.getMainLooper())
     private val policy = ReaderControlPolicy()
     private var visible = false
+    @Volatile
     private var lastDianmingImeOnly: Boolean? = null
     val requested: Boolean get() = policy.owner.isNotEmpty()
+    /** 点明读屏当前处于 TouchExplorationClosed 整屏穿透态（此状态下点明静默 8192 等无障碍事件播报） */
+    val dianmingFullSuppressed: Boolean
+        get() = requested &&
+            A11yState.readerPackage == ReaderControlTransport.DIANMING &&
+            lastDianmingImeOnly == false
 
     private fun conditions(pkg: String) = ReaderControlPolicy.Conditions(
         pkg = pkg,

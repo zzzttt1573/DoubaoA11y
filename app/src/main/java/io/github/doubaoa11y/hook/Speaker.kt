@@ -20,7 +20,7 @@ object Speaker {
     }
     fun mute(ms: Long) { muteUntil = SystemClock.uptimeMillis() + ms }
     fun unmute() { muteUntil = 0L }
-    fun readerWillSpeak(): Boolean = !TatansBridge.readerEventsSuppressed
+    fun readerWillSpeak(): Boolean = !TatansBridge.readerEventsSuppressed && !ReaderControl.dianmingFullSuppressed
     fun echo(text: String) = speak(text)
 
     fun speak(text: String) {
