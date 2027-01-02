@@ -30,6 +30,9 @@ object SuperSendPage {
                 "以下功能需要开启无障碍服务才能使用，请点击下方按钮前往无障碍设置，找到本模块的无障碍服务并开启。"
             }
             root.addView(a.info(guide))
+            if (Build.VERSION.SDK_INT >= 33) {
+                root.addView(a.note("Android 13 及以上系统出于安全限制，手动安装的应用默认无法直接开启无障碍服务。若开启时提示受限，请点击下方「允许受限设置」进入应用信息页，在右上角菜单或页面底部打开「允许受限设置」，再返回开启无障碍。"))
+            }
             root.addView(a.button("前往无障碍设置") {
                 openIntent(
                     a,
